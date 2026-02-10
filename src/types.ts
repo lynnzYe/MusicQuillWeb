@@ -1,0 +1,41 @@
+
+export type Pitch = number;
+export type Velocity = number;
+
+export interface RawMidiEvent {
+  pitch: Pitch;
+  velocity: Velocity;
+  timestamp: number;
+  type: 'on' | 'off';
+}
+
+// Added to resolve import error in App.tsx
+export interface MidiPortInfo {
+  id: string;
+  name: string;
+}
+
+export interface StructuredNote {
+  id: string;
+  pitch: Pitch;
+  duration: number; // in quarters (1.0 = quarter, 0.5 = eighth)
+  onset: number;    // onset relative to measure start in quarters
+  staff: number;    // 1 for Right hand, 2 for Left hand
+  voice: number;
+}
+
+export interface Measure {
+  number: number;
+  notes: StructuredNote[];
+  timeSignature: [number, number]; // [numerator, denominator]
+  keySignature: number; // fifths (0 = C Major)
+}
+
+export interface ScoreState {
+  measures: Measure[];
+}
+
+export enum TranscriptionMode {
+  ONLINE = 'ONLINE',
+  OFFLINE = 'OFFLINE'
+}
