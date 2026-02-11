@@ -11,12 +11,14 @@ import {
   Download,
 } from "lucide-react";
 
-import { ScoreState, RawMidiEvent, MidiPortInfo } from "./src/types";
+import { ScoreState, RawMidiEvent, MidiPortInfo } from "./src/types/types";
+import EngineStatus from "./src/components/EngineStatus";
 import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
 import { MusicXMLGenerator } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
+import { ModelRegistry, ModelStatus } from "./src/services/ModelRegistry";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
@@ -24,19 +26,101 @@ const App: React.FC = () => {
   const [midiStatus, setMidiStatus] = useState<"connected" | "disconnected">(
     "disconnected",
   );
+  const [modelStatus, setModelStatus] = useState<ModelStatus[]>([]);
   const [midiInputs, setInputs] = useState<MidiPortInfo[]>([]);
   const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
-
-  const engineRef = useRef(new TranscriptionEngine());
-
-  // Use a ref for recording state to access inside the stable MIDI callback
-  const isRecordingRef = useRef(isRecording);
+  const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
+  /*******************************
+   * Initialize once:
+   * - midiManager (Singleton)
+   * - initial music sheet
+   * - inference engines (Online Beat Tracker, Bidirection Model, etc.)
+   *    - load weights
+   *    - run model test etc.
+   ******************************/
+  useEffect(() => {
+    let isMounted = true;
+
+    if (!isMounted) return; // prevent setting state if unmounted
+    // Intialize MIDI Stuff (find ports, check connection, setup callbacks)
+    const initMidi = async () => {
+      const { inputs, outputs } = await midiManager.init();
+
+      setInputs(inputs);
+      setOutputs(outputs);
+
+      if (inputs.length > 0) {
+        setMidiStatus("connected");
+      }
+    };
+
+    initMidi();
+
+    const callback = (status, d1, d2) => {
+      const type = status & 0xf0;
+      if (type === 0x90 && d2 > 0) {
+        noteOnRef.current(d1, d2);
+      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
+        noteOffRef.current(d1);
+      }
+    };
+
+    midiManager.onMessage(callback);
+
+    // Initialize SoundFont playback
+    const handleFirstGesture = async () => {
+      await resumeAudio(); // now guaranteed to succeed
+      window.removeEventListener("click", handleFirstGesture);
+      window.removeEventListener("keydown", handleFirstGesture);
+    };
+
+    window.addEventListener("click", handleFirstGesture);
+    window.addEventListener("keydown", handleFirstGesture);
+
+    // Initialize TranscriptionEngine (and relevant models)
+    const initTranscriptionEngine = async () => {
+      const modelRegistry = new ModelRegistry();
+      engineRef.current = new TranscriptionEngine(modelRegistry);
+      const modelStats = await engineRef.current.init();
+      setModelStatus(modelStats);
+    };
+    initTranscriptionEngine();
+
+    // Also set a default empty 4/4 score
+    setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
+
+    return () => {
+      isMounted = false;
+      midiManager.offMessage(callback);
+    };
+  }, []);
+
+  // Other OnChange functions (recording status, MIDI in/out port)
+  const toggleRecording = async () => {
+    // Crucial: Resume AudioContext on user gesture
+    await resumeAudio();
+
+    if (!isRecording) {
+      // Start - clear previous transcription
+      engineRef.current.reset();
+      setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
+    }
+    setIsRecording(!isRecording);
+  };
+
+  /**************************
+   * Set Up components:
+   * - Transcription Engine
+   * - MidiHandler
+   * - SoundFont player
+   **************************/
+  const engineRef = useRef(TranscriptionEngine);
   const {
     playNote,
     stopNote,
@@ -45,8 +129,8 @@ const App: React.FC = () => {
     resume: resumeAudio,
   } = useSoundFont("acoustic_grand_piano");
 
-  // Handle updates from engine (Throttled via block detection)
-  const onEngineUpdate = useCallback((state: ScoreState) => {
+  // For each MIDI note on/off, call handleMidiToScore and ask Transcription Engine to generate musicxml
+  const updateSheetCB = useCallback((state: ScoreState) => {
     const generatedXml = MusicXMLGenerator.generate(state);
     setXml(generatedXml);
   }, []);
@@ -54,11 +138,12 @@ const App: React.FC = () => {
   const handleMidiToScore = useCallback(
     (event: RawMidiEvent) => {
       if (!isRecordingRef.current) return;
-      engineRef.current.handleMidiEvent(event, onEngineUpdate);
+      engineRef.current.handleMidiEvent(event, updateSheetCB);
     },
-    [onEngineUpdate],
+    [updateSheetCB],
   );
 
+  // MIDI logic - sends to local soundfont or external synthesizer
   const sendNoteOn = useCallback(
     (pitch: number, velocity: number = 100) => {
       if (selectedOutput == "local") {
@@ -87,10 +172,9 @@ const App: React.FC = () => {
     }
   }, [selectedOutput, stopAllNotes]);
 
+  // Each noteOn, noteOff triggers MIDI playback & TranscriptionEngine processing
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
-      // May do additional stuff here?, like run beat tracker
-      // console.debug("Calling noteOn:", inputPitch, velocity);
       const now = performance.now();
       sendNoteOn(inputPitch, velocity);
       handleMidiToScore({
@@ -125,55 +209,6 @@ const App: React.FC = () => {
     noteOffRef.current = noteOff;
   }, [noteOn, noteOff]);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    const initMidi = async () => {
-      const { inputs, outputs } = await midiManager.init();
-
-      if (!isMounted) return; // prevent setting state if unmounted
-
-      setInputs(inputs);
-      setOutputs(outputs);
-
-      if (inputs.length > 0) {
-        setSelectedInput(inputs[0].id);
-        midiManager.setInput(inputs[0].id);
-        setMidiStatus("connected");
-      }
-    };
-
-    initMidi();
-
-    const callback = (status, d1, d2) => {
-      const type = status & 0xf0;
-      if (type === 0x90 && d2 > 0) {
-        noteOnRef.current(d1, d2);
-      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
-        noteOffRef.current(d1);
-      }
-    };
-
-    midiManager.onMessage(callback);
-
-    return () => {
-      isMounted = false;
-      midiManager.offMessage(callback);
-    };
-  }, []);
-
-  const toggleRecording = async () => {
-    // Crucial: Resume AudioContext on user gesture
-    await resumeAudio();
-
-    if (!isRecording) {
-      // Start - clear previous transcription
-      engineRef.current.reset();
-      setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
-    }
-    setIsRecording(!isRecording);
-  };
-
   const handleInputSourceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
     setSelectedInput(id);
@@ -186,6 +221,7 @@ const App: React.FC = () => {
     midiManager.setOutput(id);
   };
 
+  // Auxiliary functions
   const clearScore = () => {
     engineRef.current.reset();
     setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
@@ -214,7 +250,7 @@ const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg font-black tracking-tight text-slate-900 leading-none">
-              LivePianoScore
+              MusicQuill
             </h1>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
               Real-time Transcription Engine
@@ -258,7 +294,7 @@ const App: React.FC = () => {
             <div className="flex items-center gap-2 mb-4">
               <Settings size={16} className="text-slate-400" />
               <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-                Hardware Settings
+                MIDI Settings
               </h3>
             </div>
 
@@ -272,6 +308,7 @@ const App: React.FC = () => {
                   onChange={handleInputSourceChange}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                 >
+                  <option value="">Select MIDI Input...</option>
                   {midiInputs.length === 0 ? (
                     <option value="">No Devices Found</option>
                   ) : (
@@ -308,7 +345,7 @@ const App: React.FC = () => {
             <div className="flex items-center gap-2 mb-4">
               <Activity size={16} className="text-slate-400" />
               <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-                Transcription Actions
+                Actions
               </h3>
             </div>
 
@@ -330,53 +367,12 @@ const App: React.FC = () => {
             </div>
           </section>
 
-          <section className="bg-indigo-600 rounded-2xl p-6 shadow-xl text-white">
-            <h3 className="text-[10px] font-black opacity-60 uppercase tracking-widest mb-1">
-              Engine Status
-            </h3>
-            <p className="text-xl font-bold tracking-tight mb-4">
-              Active Online Transcriber
-            </p>
-            <div className="space-y-3">
-              <div className="flex justify-between text-[10px] font-bold opacity-80">
-                <span>Beat Probability</span>
-                <span>{isRecording ? "Listening..." : "Idle"}</span>
-              </div>
-              <div className="h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
-                <div
-                  className={`h-full bg-white transition-all duration-300 ${isRecording ? "w-4/5" : "w-0"}`}
-                />
-              </div>
-              <p className="text-[10px] leading-relaxed opacity-70 font-medium">
-                Input MIDI is currently routed through an online beat tracker
-                with multi-onset probability inference.
-              </p>
-            </div>
-          </section>
-
-          <div className="flex-1 flex flex-col justify-end">
-            <div className="bg-slate-200/50 rounded-xl p-4">
-              <p className="text-[10px] font-bold text-slate-400 uppercase mb-2">
-                System Log
-              </p>
-              <div className="h-24 font-mono text-[9px] text-slate-500 overflow-y-auto bg-white/50 p-2 rounded border border-slate-200">
-                {isRecording
-                  ? "> ENGINE_START: Listening for MIDI events..."
-                  : "> ENGINE_IDLE: Select input and start recording."}
-                {midiInputs.length > 0 && (
-                  <>
-                    <br /> MIDI_PORT_ACTIVE:{" "}
-                    {midiInputs.find((i) => i.id === selectedInput)?.name}
-                  </>
-                )}
-                {soundfontLoaded && (
-                  <>
-                    <br /> AUDIO_SYSTEM_READY: Grand Piano loaded
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
+          <EngineStatus
+            models={modelStatus}
+            beatProb={0}
+            downbeatProb={0}
+            isRecording={isRecording}
+          />
         </aside>
 
         {/* Score Display Area */}

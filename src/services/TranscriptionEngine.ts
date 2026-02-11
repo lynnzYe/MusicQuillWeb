@@ -1,24 +1,39 @@
 
-import { 
-  RawMidiEvent, 
-  Measure, 
-  StructuredNote, 
-  ScoreState 
-} from '../types';
+import { BEAT_THRES, DOWNBEAT_THRES } from '../model/OnlineMBT';
+import {
+  RawMidiEvent,
+  Measure,
+  StructuredNote,
+  ScoreState
+} from '../types/types';
 import { trackBeat } from './BeatTracker';
+import { ModelRegistry, ModelStatus } from './ModelRegistry';
 
 export class TranscriptionEngine {
+  private models: ModelRegistry
+
   private rawEvents: RawMidiEvent[] = [];
   private activeNotes: Map<number, RawMidiEvent> = new Map();
   private measures: Measure[] = [];
   private currentBlockMidi: RawMidiEvent[] = [];
-  
-  private lastEventTime: number = 0;
-  private currentQuarterPos: number = 0; 
+
+  private currentQuarterPos: number = 0;
   private currentMeasureNum: number = 1;
 
-  constructor() {
+  constructor(modelRegistroy: ModelRegistry) {
+    this.models = modelRegistroy
     this.reset();
+  }
+
+  async init(): Promise<ModelStatus[]> {
+    /**
+     * Initialize all models and run test
+     * :return: Promise - model status
+     */
+    // 
+    const modelStats = this.models.loadAll()
+    this.reset()
+    return modelStats
   }
 
   reset() {
@@ -26,20 +41,29 @@ export class TranscriptionEngine {
     this.activeNotes.clear();
     this.measures = [this.createEmptyMeasure(1)];
     this.currentBlockMidi = [];
-    this.lastEventTime = performance.now();
     this.currentQuarterPos = 0;
     this.currentMeasureNum = 1;
+
+    // Add model (hidden state) reset here
+    //...
   }
 
   /**
    * Main entry point for new MIDI events.
-   * Only triggers a callback (onUpdate) when a logical 'block' (beat) is finalized.
+   * Various update frequency depending on the model type
+   * 
+   * [Online Midi Beat Tracking]
+   * - Only triggers a callback (updateSheetCB) when a logical 'block' (beat) is finalized.
    */
-  handleMidiEvent(event: RawMidiEvent, onUpdate: (state: ScoreState) => void) {
+  handleMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void) {
+    if (!this.models.isLoaded) {
+      console.warn("TranscriptionEngine: models are not all loaded!")
+      return
+    }
+
     // Filter out common MIDI noise if necessary (like active sensing)
     if (event.velocity === undefined) return;
 
-    const timeDelta = event.timestamp - this.lastEventTime;
     this.rawEvents.push(event);
 
     if (event.type === 'on') {
@@ -47,13 +71,12 @@ export class TranscriptionEngine {
       this.currentBlockMidi.push(event);
 
       // Inference for beat tracking
-      const [beatProb, downbeatProb] = trackBeat(event.pitch, event.velocity, timeDelta);
-      
+      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp, event.pitch, event.velocity);
+
       // If we detect a beat (>0.5 prob), we commit the current block of notes
-      if (beatProb > 0.5) {
-        this.processBlock(downbeatProb > 0.5);
-        this.lastEventTime = event.timestamp;
-        onUpdate(this.getScoreState());
+      if (beatProb > BEAT_THRES) {
+        this.processBlock(downbeatProb > DOWNBEAT_THRES);
+        updateSheetCB(this.getScoreState());
       }
     } else {
       // For simple online transcription, we can often ignore 'off' 

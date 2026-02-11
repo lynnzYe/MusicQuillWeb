@@ -1,4 +1,4 @@
-import { MidiPortInfo } from "../types";
+import { MidiPortInfo } from "../types/types";
 type MidiCallback = (status: number, data1: number, data2: number) => void;
 
 export class MidiManager {

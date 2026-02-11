@@ -1,5 +1,5 @@
 {
-  "name": "livepianoscore",
+  "name": "musicquill",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -12,7 +12,8 @@
     "react": "^19.2.4",
     "lucide-react": "^0.563.0",
     "react-dom": "^19.2.4",
-    "soundfont-player": "^0.12.0"
+    "soundfont-player": "^0.12.0",
+    "@tensorflow/tfjs": "^4.22.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

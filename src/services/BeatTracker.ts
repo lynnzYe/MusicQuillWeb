@@ -1,5 +1,5 @@
 
-import { Pitch, Velocity } from '../types';
+import { Pitch, Velocity } from '../types/types';
 
 /**
  * Simulates a beat tracking model.

@@ -1,5 +1,5 @@
 
-import { ScoreState, Measure, StructuredNote } from '../types';
+import { ScoreState, Measure, StructuredNote } from '../types/types';
 
 export class MusicXMLGenerator {
   static midiToName(pitch: number): { step: string; octave: number; alter: number } {
