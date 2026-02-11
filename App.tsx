@@ -14,7 +14,7 @@ import {
 import { ScoreState, RawMidiEvent, MidiPortInfo } from "./src/types";
 import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
 import { MusicXMLGenerator } from "./src/services/MusicXMLGenerator";
-import { MidiManager } from "./src/services/MidiManager";
+import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
 
@@ -24,13 +24,12 @@ const App: React.FC = () => {
   const [midiStatus, setMidiStatus] = useState<"connected" | "disconnected">(
     "disconnected",
   );
-  const [inputs, setInputs] = useState<MidiPortInfo[]>([]);
-  const [outputs, setOutputs] = useState<MidiPortInfo[]>([]);
+  const [midiInputs, setInputs] = useState<MidiPortInfo[]>([]);
+  const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
 
   const engineRef = useRef(new TranscriptionEngine());
-  const midiManagerRef = useRef<MidiManager | null>(null);
 
   // Use a ref for recording state to access inside the stable MIDI callback
   const isRecordingRef = useRef(isRecording);
@@ -41,6 +40,7 @@ const App: React.FC = () => {
   const {
     playNote,
     stopNote,
+    stopAllNotes,
     isLoaded: soundfontLoaded,
     resume: resumeAudio,
   } = useSoundFont("acoustic_grand_piano");
@@ -51,27 +51,71 @@ const App: React.FC = () => {
     setXml(generatedXml);
   }, []);
 
-  const triggerNoteOn = useCallback((pitch: number, velocity: number = 100) => {
-    midiManagerRef.current?.send(0x90, pitch, velocity);
-  }, []);
+  const handleMidiToScore = useCallback(
+    (event: RawMidiEvent) => {
+      if (!isRecordingRef.current) return;
+      engineRef.current.handleMidiEvent(event, onEngineUpdate);
+    },
+    [onEngineUpdate],
+  );
 
-  const triggerNoteOff = useCallback((pitch: number) => {
-    midiManagerRef.current?.send(0x80, pitch, 0);
-  }, []);
+  const sendNoteOn = useCallback(
+    (pitch: number, velocity: number = 100) => {
+      if (selectedOutput == "local") {
+        playNote(pitch, velocity);
+      } else {
+        midiManager.send(0x90, pitch, velocity);
+      }
+    },
+    [selectedOutput, playNote],
+  );
+
+  const sendNoteOff = useCallback(
+    (pitch: number) => {
+      if (selectedOutput == "local") {
+        stopNote(pitch);
+      } else {
+        midiManager.send(0x80, pitch, 0);
+      }
+    },
+    [selectedOutput, playNote],
+  );
+
+  useEffect(() => {
+    if (selectedOutput !== "local") {
+      stopAllNotes(); // Case we changed a new port, end all existing notes in SoundFont
+    }
+  }, [selectedOutput, stopAllNotes]);
 
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
       // May do additional stuff here?, like run beat tracker
-      triggerNoteOn(inputPitch, velocity);
+      // console.debug("Calling noteOn:", inputPitch, velocity);
+      const now = performance.now();
+      sendNoteOn(inputPitch, velocity);
+      handleMidiToScore({
+        pitch: inputPitch,
+        velocity: velocity,
+        timestamp: now,
+        type: "on",
+      });
     },
-    [triggerNoteOn],
+    [sendNoteOn, handleMidiToScore],
   );
 
   const noteOff = useCallback(
     (inputPitch: number) => {
-      triggerNoteOff(inputPitch);
+      // console.debug("Calling noteOff", inputPitch);
+      const now = performance.now();
+      sendNoteOff(inputPitch);
+      handleMidiToScore({
+        pitch: inputPitch,
+        velocity: 0,
+        timestamp: now,
+        type: "off",
+      });
     },
-    [triggerNoteOff],
+    [sendNoteOff, handleMidiToScore],
   );
 
   const noteOnRef = useRef(noteOn);
@@ -81,42 +125,42 @@ const App: React.FC = () => {
     noteOffRef.current = noteOff;
   }, [noteOn, noteOff]);
 
-  // MIDI Initialization (run once)
   useEffect(() => {
-    if (midiManagerRef.current) return; // prevent StrictMode double-init
-
-    const manager = new MidiManager();
-    midiManagerRef.current = manager;
+    let isMounted = true;
 
     const initMidi = async () => {
-      await manager.init();
-      setInputs(manager.getInputs());
-      setOutputs(manager.getOutputs());
+      const { inputs, outputs } = await midiManager.init();
+
+      if (!isMounted) return; // prevent setting state if unmounted
+
+      setInputs(inputs);
+      setOutputs(outputs);
 
       if (inputs.length > 0) {
         setSelectedInput(inputs[0].id);
-        manager.setInput(inputs[0].id);
+        midiManager.setInput(inputs[0].id);
         setMidiStatus("connected");
       }
-
-      manager.setOutput("local");
-
-      manager.onMessage((status, d1, d2) => {
-        const type = status & 0xf0;
-        if (type === 0x90 && d2 > 0) {
-          noteOnRef.current(d1, d2);
-        } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
-          noteOffRef.current(d1);
-        }
-      });
-
-      // Initialize viewport
-      const initialState = engineRef.current.getScoreState();
-      setXml(MusicXMLGenerator.generate(initialState));
     };
 
     initMidi();
-  }, [playNote, stopNote, onEngineUpdate]);
+
+    const callback = (status, d1, d2) => {
+      const type = status & 0xf0;
+      if (type === 0x90 && d2 > 0) {
+        noteOnRef.current(d1, d2);
+      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
+        noteOffRef.current(d1);
+      }
+    };
+
+    midiManager.onMessage(callback);
+
+    return () => {
+      isMounted = false;
+      midiManager.offMessage(callback);
+    };
+  }, []);
 
   const toggleRecording = async () => {
     // Crucial: Resume AudioContext on user gesture
@@ -133,13 +177,13 @@ const App: React.FC = () => {
   const handleInputSourceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
     setSelectedInput(id);
-    midiManagerRef.current?.setInput(id);
+    midiManager.setInput(id);
   };
 
   const handleOutputDestChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
     setSelectedOutput(id);
-    midiManagerRef.current?.setOutput(id);
+    midiManager.setOutput(id);
   };
 
   const clearScore = () => {
@@ -228,10 +272,10 @@ const App: React.FC = () => {
                   onChange={handleInputSourceChange}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                 >
-                  {inputs.length === 0 ? (
+                  {midiInputs.length === 0 ? (
                     <option value="">No Devices Found</option>
                   ) : (
-                    inputs.map((input) => (
+                    midiInputs.map((input) => (
                       <option key={input.id} value={input.id}>
                         {input.name}
                       </option>
@@ -250,7 +294,7 @@ const App: React.FC = () => {
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                 >
                   <option value="local">Local Grand Piano</option>
-                  {outputs.map((output) => (
+                  {midiOutputs.map((output) => (
                     <option key={output.id} value={output.id}>
                       {output.name}
                     </option>
@@ -319,10 +363,10 @@ const App: React.FC = () => {
                 {isRecording
                   ? "> ENGINE_START: Listening for MIDI events..."
                   : "> ENGINE_IDLE: Select input and start recording."}
-                {inputs.length > 0 && (
+                {midiInputs.length > 0 && (
                   <>
                     <br /> MIDI_PORT_ACTIVE:{" "}
-                    {inputs.find((i) => i.id === selectedInput)?.name}
+                    {midiInputs.find((i) => i.id === selectedInput)?.name}
                   </>
                 )}
                 {soundfontLoaded && (

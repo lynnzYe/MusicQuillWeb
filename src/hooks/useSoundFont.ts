@@ -6,6 +6,7 @@ export interface UseSoundFontReturn {
   isLoaded: boolean;
   playNote: (midiPitch: number, velocity?: number) => void;
   stopNote: (midiPitch: number) => void;
+  stopAllNotes: () => void;
   resume: () => Promise<void>;
 }
 
@@ -81,5 +82,14 @@ export const useSoundFont = (instrument: InstrumentName = 'acoustic_grand_piano'
     }
   }, []);
 
-  return { isLoaded, playNote, stopNote, resume };
+  const stopAllNotes = useCallback(() => {
+    activeNotesRef.current.forEach((note) => {
+      if (note && note.stop) {
+        note.stop();
+      }
+    });
+    activeNotesRef.current.clear();
+  }, []);
+
+  return { isLoaded, playNote, stopNote, stopAllNotes, resume };
 };

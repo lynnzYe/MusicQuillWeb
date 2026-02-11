@@ -1,4 +1,4 @@
-
+import { MidiPortInfo } from "../types";
 type MidiCallback = (status: number, data1: number, data2: number) => void;
 
 export class MidiManager {
@@ -7,18 +7,30 @@ export class MidiManager {
   private currentInput: MIDIInput | null = null;
   private currentOutput: MIDIOutput | null = null;
 
-  async init() {
+  async init(): Promise<{ inputs: MidiPortInfo[], outputs: MidiPortInfo[] }> {
     if (!navigator.requestMIDIAccess) {
       console.warn("Web MIDI API not supported");
-      return;
+      return { inputs: [], outputs: [] };
     }
     try {
       this.midiAccess = await navigator.requestMIDIAccess();
-      this.midiAccess.onstatechange = (e) => {
-        // Refresh lists or notify app
-      };
+      const inputs: MidiPortInfo[] = [];
+      const outputs: MidiPortInfo[] = [];
+
+      this.midiAccess.inputs.forEach(input => {
+        inputs.push({ id: input.id, name: input.name || 'Unknown Input' });
+      });
+
+
+      this.midiAccess.outputs.forEach(output => {
+        outputs.push({ id: output.id, name: output.name || 'Unknown Output' });
+      });
+
+      return { inputs, outputs };
     } catch (e) {
       console.error("MIDI access denied", e);
+      return { inputs: [], outputs: [] };
+
     }
   }
 
@@ -39,6 +51,8 @@ export class MidiManager {
       if (input) {
         this.currentInput = input;
         input.onmidimessage = (msg) => {
+          if (msg.data[0] >= 0xF0) return; // Ignore MIDI Clock, Active Sensing, etc.
+
           const [status, d1, d2] = msg.data;
           this.callbacks.forEach(cb => cb(status, d1, d2));
         };
@@ -64,6 +78,13 @@ export class MidiManager {
 
   onMessage(cb: MidiCallback) {
     this.callbacks.push(cb);
+  }
+
+  offMessage(cb: MidiCallback) {
+    const index = this.callbacks.indexOf(cb);
+    if (index !== -1) {
+      this.callbacks.splice(index, 1); // remove the callback
+    }
   }
 }
 
