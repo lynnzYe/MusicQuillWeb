@@ -1,5 +1,6 @@
 import React from "react";
 import { ModelStatus } from "../services/ModelRegistry";
+import { BEAT_THRES, DOWNBEAT_THRES } from "../model/OnlineMBT";
 
 interface EngineStatusProps {
   models: ModelStatus[];
@@ -29,23 +30,45 @@ const EngineStatus: React.FC<EngineStatusProps> = ({
 
         <div className="space-y-4">
           <div className="flex justify-between text-[10px] font-bold opacity-80">
-            <span>Beat Probability</span>
+            <span>Beat</span>
             <span>{isRecording ? "Listening..." : "Idle"}</span>
           </div>
-          <div className="h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
+          <div className="relative h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
+            {/* Threshold marker */}
             <div
-              className="h-full bg-white transition-all duration-300"
+              className="absolute top-0 bottom-0 w-[2px] bg-red-400 z-10"
+              style={{ left: `${BEAT_THRES * 100}%` }}
+            />
+
+            {/* Progress */}
+            <div
+              className={`h-full transition-all duration-300 ${
+                beatProb >= BEAT_THRES
+                  ? "bg-green-400 shadow-[0_0_8px_2px_rgba(74,222,128,0.7)]"
+                  : "bg-white"
+              }`}
               style={{ width: `${beatProb * 100}%` }}
             />
           </div>
 
           <div className="flex justify-between text-[10px] font-bold opacity-80">
-            <span>Downbeat Probability</span>
+            <span>Downbeat</span>
             <span>{isRecording ? "Listening..." : "Idle"}</span>
           </div>
-          <div className="h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
+          <div className="relative h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
+            {/* Threshold marker */}
             <div
-              className="h-full bg-white transition-all duration-300"
+              className="absolute top-0 bottom-0 w-[2px] bg-red-400 z-10"
+              style={{ left: `${DOWNBEAT_THRES * 100}%` }}
+            />
+
+            {/* Progress */}
+            <div
+              className={`h-full transition-all duration-300 ${
+                downbeatProb >= DOWNBEAT_THRES
+                  ? "bg-green-400 shadow-[0_0_8px_2px_rgba(74,222,128,0.7)]"
+                  : "bg-white"
+              }`}
               style={{ width: `${downbeatProb * 100}%` }}
             />
           </div>

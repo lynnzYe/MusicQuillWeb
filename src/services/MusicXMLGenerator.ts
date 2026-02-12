@@ -62,10 +62,10 @@ export class MusicXMLGenerator {
           <staff>${staffNum}</staff>
         </note>`;
       }
-      
+
       return notes.map(n => {
         const { step, octave, alter } = this.midiToName(n.pitch);
-        const duration = Math.max(1, Math.round(n.duration * 4)); 
+        const duration = Math.max(1, Math.round(n.duration * 4));
         return `
         <note>
           <pitch>
@@ -81,8 +81,8 @@ export class MusicXMLGenerator {
       }).join('');
     };
 
-    const staff1 = measure.notes.filter(n => n.staff === 1).sort((a,b) => a.onset - b.onset);
-    const staff2 = measure.notes.filter(n => n.staff === 2).sort((a,b) => a.onset - b.onset);
+    const staff1 = measure.notes.filter(n => n.staff === 1).sort((a, b) => a.onset - b.onset);
+    const staff2 = measure.notes.filter(n => n.staff === 2).sort((a, b) => a.onset - b.onset);
 
     return `
     <measure number="${measure.number}">

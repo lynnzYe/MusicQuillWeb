@@ -6,8 +6,20 @@ import {
   StructuredNote,
   ScoreState
 } from '../types/types';
-import { trackBeat } from './BeatTracker';
+import { OnlineInterpolator } from './Interpolator';
 import { ModelRegistry, ModelStatus } from './ModelRegistry';
+
+const INTERPOLATE_LEN = 5 // use the past k beat time to interpolate beat label
+
+
+function convertStructuredNotesToMeasures(structNotes: StructuredNote[]) {
+  /**
+   * Loseless conversion from StructuredNote[] to Measure[]
+   */
+  throw "NotImplementedErr"
+  return []
+}
+
 
 export class TranscriptionEngine {
   private models: ModelRegistry
@@ -17,11 +29,22 @@ export class TranscriptionEngine {
   private measures: Measure[] = [];
   private currentBlockMidi: RawMidiEvent[] = [];
 
+  // Interpolators
+  private onlineInterpolator: OnlineInterpolator
+
+  // Auxiliary states
+  private beatPredTimes: number[] // List of predicted beat times (thresholded) (ideally we should work with probabilities)
+  private downbeatPredTimes: number[] // // List of predicted downbeat times (thresholded
+
+  private beatProbs: number[]
+  private downbeatProbs: number[]
+
   private currentQuarterPos: number = 0;
   private currentMeasureNum: number = 1;
 
   constructor(modelRegistroy: ModelRegistry) {
     this.models = modelRegistroy
+    this.onlineInterpolator = new OnlineInterpolator()
     this.reset();
   }
 
@@ -38,6 +61,8 @@ export class TranscriptionEngine {
 
   reset() {
     this.rawEvents = [];
+    this.beatProbs = []
+    this.downbeatProbs = []
     this.activeNotes.clear();
     this.measures = [this.createEmptyMeasure(1)];
     this.currentBlockMidi = [];
@@ -46,6 +71,13 @@ export class TranscriptionEngine {
 
     // Add model (hidden state) reset here
     //...
+  }
+
+  dispose() {
+    /**
+     * Remember to dispose!
+     */
+    this.models.dispose()
   }
 
   /**
@@ -66,15 +98,25 @@ export class TranscriptionEngine {
 
     this.rawEvents.push(event);
 
+    let currBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
+    let currDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
+
     if (event.type === 'on') {
       this.activeNotes.set(event.pitch, event);
       this.currentBlockMidi.push(event);
 
       // Inference for beat tracking
       const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp, event.pitch, event.velocity);
+      currBeatProb = beatProb
+      currDownbeatProb = downbeatProb
+      this.beatProbs.push(beatProb)
+      this.downbeatProbs.push(downbeatProb)
+      // console.debug("Beat prob:", beatProb, downbeatProb)
 
       // If we detect a beat (>0.5 prob), we commit the current block of notes
-      if (beatProb > BEAT_THRES) {
+      if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
+        // const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, downbeatProb > DOWNBEAT_THRES, this.currentBlockMidi)
+        // this.measures = convertStructuredNotesToMeasures(newStructNotes) // Replace all measures with updated StructuredNotes
         this.processBlock(downbeatProb > DOWNBEAT_THRES);
         updateSheetCB(this.getScoreState());
       }
@@ -83,9 +125,12 @@ export class TranscriptionEngine {
       // or use it to calculate accurate durations in offline correction.
       this.activeNotes.delete(event.pitch);
     }
+    return [currBeatProb, currDownbeatProb]
   }
 
   private processBlock(isDownbeat: boolean) {
+    // TODO: logic delegated to interpolator.
+
     // Convert current block MIDI into structured notes
     const newNotes: StructuredNote[] = this.currentBlockMidi
       .filter(e => e.type === 'on')
@@ -95,7 +140,8 @@ export class TranscriptionEngine {
         duration: 1.0, // Simplification: snap to quarter for now
         onset: this.currentQuarterPos,
         staff: e.pitch < 60 ? 2 : 1, // Split at Middle C
-        voice: 1
+        voice: 1,
+        measure: this.measures.length - 1
       }));
 
     const currentMeasure = this.measures[this.measures.length - 1];

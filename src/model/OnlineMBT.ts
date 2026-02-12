@@ -56,7 +56,7 @@ class OnlineMBT {
             this.lastBeatPred = 1;
             this.lastDownbeatPred = 1;
         }
-        const [beat_prob, downbeat_prob, hidden] = tf.tidy(() => {
+        const [beatProb, downbeatProb, hidden] = tf.tidy(() => {
             // Pitch within 88 classes
             let feat = tf.tensor(
                 [
@@ -72,18 +72,20 @@ class OnlineMBT {
                 "float32",
             );
             const [blgt, dblgt, hi] = this.dec.forward(feat, prevHidden);
-            const beat_prob = tf.sigmoid(blgt);
-            const downbeat_prob = tf.sigmoid(dblgt);
-            return [beat_prob, downbeat_prob, hi];
+            const beatProbTensor = tf.sigmoid(blgt);
+            const downbeatProbTensor = tf.sigmoid(dblgt);
+            const beatProb = beatProbTensor.dataSync()[0];
+            const downbeatProb = downbeatProbTensor.dataSync()[0];
+            return [beatProb, downbeatProb, hi];
         });
 
         // Update state
         if (prevHidden !== null) prevHidden.dispose();
         this.lastTime = time;
         this.lastHidden = hidden;
-        this.lastBeatPred = Number(beat_prob > BEAT_THRES);
-        this.lastDownbeatPred = Number(downbeat_prob > DOWNBEAT_THRES);
-        return [beat_prob, downbeat_prob];
+        this.lastBeatPred = Number(beatProb > BEAT_THRES);
+        this.lastDownbeatPred = Number(downbeatProb > DOWNBEAT_THRES);
+        return [beatProb, downbeatProb];
     }
 
     reset() {

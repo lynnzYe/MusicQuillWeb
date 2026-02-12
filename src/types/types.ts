@@ -22,6 +22,7 @@ export interface StructuredNote {
   onset: number;    // onset relative to measure start in quarters
   staff: number;    // 1 for Right hand, 2 for Left hand
   voice: number;
+  measure: number; // Measure number
 }
 
 export interface Measure {

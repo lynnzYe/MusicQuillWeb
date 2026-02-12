@@ -31,6 +31,8 @@ const App: React.FC = () => {
   const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
+  const [currBeatProb, setCurrBeatProb] = useState<number>(0);
+  const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
   const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -137,8 +139,8 @@ const App: React.FC = () => {
 
   const handleMidiToScore = useCallback(
     (event: RawMidiEvent) => {
-      if (!isRecordingRef.current) return;
-      engineRef.current.handleMidiEvent(event, updateSheetCB);
+      if (!isRecordingRef.current) return [0, 0];
+      return engineRef.current.handleMidiEvent(event, updateSheetCB);
     },
     [updateSheetCB],
   );
@@ -177,12 +179,14 @@ const App: React.FC = () => {
     (inputPitch: number, velocity: number = 100) => {
       const now = performance.now();
       sendNoteOn(inputPitch, velocity);
-      handleMidiToScore({
+      const [beatProb, downbeatProb] = handleMidiToScore({
         pitch: inputPitch,
         velocity: velocity,
         timestamp: now,
         type: "on",
       });
+      setCurrBeatProb(beatProb);
+      setCurrDownbeatProb(downbeatProb);
     },
     [sendNoteOn, handleMidiToScore],
   );
@@ -369,8 +373,8 @@ const App: React.FC = () => {
 
           <EngineStatus
             models={modelStatus}
-            beatProb={0}
-            downbeatProb={0}
+            beatProb={currBeatProb}
+            downbeatProb={currDownbeatProb}
             isRecording={isRecording}
           />
         </aside>
