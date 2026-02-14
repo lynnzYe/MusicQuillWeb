@@ -35,15 +35,15 @@ export class ModelRegistry {
         return modelStats
     }
 
-    reset() {
+    resetAll() {
         this.beatTracker?.reset()
         // Do this for all other models
     }
 
-    dispose() {
+    disposeAll() {
         this.beatTracker?.dispose()
         // Do this for all other models
     }
 
-    isLoaded() { return this.loaded }
+    isAllLoaded() { return this.loaded }
 }

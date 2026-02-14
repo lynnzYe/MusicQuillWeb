@@ -36,13 +36,23 @@ class OnlineMBT {
         this.reset();
     }
 
+    /**
+     * Track beat in real time.
+     * @param time (Must be in seconds!)
+     * @param pitch 
+     * @param velocity 
+     * @param dbHint 
+     * @returns 
+     */
     track(time: number, pitch: number, velocity: number, dbHint: boolean = false) {
         // Check inputs
         velocity = velocity === undefined ? 64 : velocity;
         let deltaTime = this.lastTime === null ? 0 : time - this.lastTime;
         if (deltaTime < 0) {
-            console.log("Warning: Specified time is in the past");
+            console.warn("Warning: Specified time is in the past");
             deltaTime = 0;
+        } else if (deltaTime > 100) {
+            console.warn("Over 100s between two notes. Did you feed time in millisecond to the model?")
         }
         if (pitch < 21 || pitch >= 21 + PIANO_NUM_KEYS) {
             throw "Specified MIDI note is out of piano's range";
@@ -95,13 +105,15 @@ class OnlineMBT {
         }
         this.lastTime = null;
         this.lastHidden = null;
+        this.lastBeatPred = 0;
+        this.lastDownbeatPred = 0;
     }
 
     dispose() {
         if (this.lastHidden !== null) {
             this.lastHidden.dispose();
         }
-        this.dec.dispose();
+        this.dec?.dispose();
     }
 }
 

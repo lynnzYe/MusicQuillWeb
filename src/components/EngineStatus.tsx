@@ -1,4 +1,5 @@
 import React from "react";
+import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 import { ModelStatus } from "../services/ModelRegistry";
 import { BEAT_THRES, DOWNBEAT_THRES } from "../model/OnlineMBT";
 
@@ -15,87 +16,112 @@ const EngineStatus: React.FC<EngineStatusProps> = ({
   downbeatProb,
   isRecording,
 }) => {
-  const nOnlineModel =
-    models.length > 0 ? models.filter((m) => m.passedTest).length : 0;
-  const overallOnlinePercent =
-    models.length > 0 ? Math.round((nOnlineModel / models.length) * 100) : 0;
-
   return (
-    <div className="space-y-6">
-      {/* Beat Probability Box */}
-      <section className="bg-indigo-600 rounded-2xl p-6 shadow-xl text-white">
-        <p className="text-xl font-bold tracking-tight mb-4">
-          Beat Probabilities
-        </p>
-
-        <div className="space-y-4">
-          <div className="flex justify-between text-[10px] font-bold opacity-80">
-            <span>Beat</span>
-            <span>{isRecording ? "Listening..." : "Idle"}</span>
-          </div>
-          <div className="relative h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
-            {/* Threshold marker */}
+    <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 flex flex-col gap-6">
+      <div>
+        <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">
+          Inference Status
+        </h3>
+        <div className="space-y-2">
+          {models.map((m, i) => (
             <div
-              className="absolute top-0 bottom-0 w-[2px] bg-red-400 z-10"
-              style={{ left: `${BEAT_THRES * 100}%` }}
-            />
-
-            {/* Progress */}
-            <div
-              className={`h-full transition-all duration-300 ${
-                beatProb >= BEAT_THRES
-                  ? "bg-green-400 shadow-[0_0_8px_2px_rgba(74,222,128,0.7)]"
-                  : "bg-white"
-              }`}
-              style={{ width: `${beatProb * 100}%` }}
-            />
-          </div>
-
-          <div className="flex justify-between text-[10px] font-bold opacity-80">
-            <span>Downbeat</span>
-            <span>{isRecording ? "Listening..." : "Idle"}</span>
-          </div>
-          <div className="relative h-1.5 bg-indigo-400/30 rounded-full overflow-hidden">
-            {/* Threshold marker */}
-            <div
-              className="absolute top-0 bottom-0 w-[2px] bg-red-400 z-10"
-              style={{ left: `${DOWNBEAT_THRES * 100}%` }}
-            />
-
-            {/* Progress */}
-            <div
-              className={`h-full transition-all duration-300 ${
-                downbeatProb >= DOWNBEAT_THRES
-                  ? "bg-green-400 shadow-[0_0_8px_2px_rgba(74,222,128,0.7)]"
-                  : "bg-white"
-              }`}
-              style={{ width: `${downbeatProb * 100}%` }}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Engine Status Box */}
-      <section className="bg-indigo-600 rounded-2xl p-6 shadow-xl text-white">
-        <p className="text-xl font-bold tracking-tight mb-4">Engine Status</p>
-
-        <span className="text-[12px]">
-          Online: {nOnlineModel} / {models.length} ({overallOnlinePercent}%)
-        </span>
-        <hr className="border-indigo-400/30 mt-3" />
-        <div className="space-y-4 mt-4">
-          {models.map((model) => (
-            <div key={model.name} className="space-y-2">
-              <div className="flex justify-between text-[10px] font-bold opacity-80 mb-2">
-                <span>{model.name}</span>
-                <span>{model.passedTest ? "✅ Passed" : "❌ Failed"}</span>
-              </div>
+              key={i}
+              className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0"
+            >
+              <span className="text-[11px] font-medium text-slate-600">
+                {m.name}
+              </span>
+              {m.passedTest === true ? (
+                <CheckCircle2 size={12} className="text-emerald-500" />
+              ) : (
+                <AlertCircle size={12} className="text-rose-500" />
+              )}
             </div>
           ))}
         </div>
-      </section>
-    </div>
+      </div>
+
+      <div>
+        <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">
+          Metrical Confidence
+        </h3>
+        <div className="space-y-4">
+          {/* Beat */}
+          <div className="space-y-1.5 relative">
+            <div className="flex justify-between text-[10px] font-black uppercase text-slate-400">
+              <span>Beat Probability</span>
+              <span>{(beatProb * 100).toFixed(0)}%</span>
+            </div>
+            <div className="h-2 bg-slate-50 rounded-full overflow-hidden border border-slate-100 relative">
+              {/* Threshold marker */}
+              <div
+                className="absolute top-0 h-full w-[1px] bg-red-500"
+                style={{ left: `${BEAT_THRES * 100}%` }}
+              />
+              {/* Progress bar */}
+              <div
+                className="h-full transition-all duration-75"
+                style={{
+                  width: `${beatProb * 100}%`,
+                  backgroundColor:
+                    beatProb >= BEAT_THRES ? "#6366f1" : "#bdc8ff", // Indigo vs lighter indigo
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Downbeat */}
+          <div className="space-y-1.5 relative">
+            <div className="flex justify-between text-[10px] font-black uppercase text-slate-400">
+              <span>Downbeat Probability</span>
+              <span>{(downbeatProb * 100).toFixed(0)}%</span>
+            </div>
+            <div className="h-2 bg-slate-50 rounded-full overflow-hidden border border-slate-100 relative">
+              {/* Threshold marker */}
+              <div
+                className="absolute top-0 h-full w-[1px] bg-red-500"
+                style={{ left: `${DOWNBEAT_THRES * 100}%` }}
+              />
+              {/* Progress bar */}
+              <div
+                className="h-full transition-all duration-75"
+                style={{
+                  width: `${downbeatProb * 100}%`,
+                  backgroundColor:
+                    downbeatProb >= DOWNBEAT_THRES ? "#10b981" : "#c6ecdd", // Emerald vs lighter emerald
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* {isRecording && (
+        <div className="flex items-center gap-2 px-3 py-2 bg-rose-50 rounded-lg text-rose-600 border border-rose-100">
+          <Activity size={12} className="animate-pulse" />
+          <span className="text-[10px] font-bold uppercase tracking-tight">
+            Capturing Live MIDI Stream
+          </span>
+        </div>
+      )} */}
+    </section>
   );
 };
+
+const Activity = ({ size, className }: { size: number; className: string }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="3"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+  >
+    <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+  </svg>
+);
 
 export default EngineStatus;

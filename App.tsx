@@ -9,16 +9,19 @@ import {
   Keyboard,
   Speaker,
   Download,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 
 import { ScoreState, RawMidiEvent, MidiPortInfo } from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
 import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
-import { MusicXMLGenerator } from "./src/services/MusicXMLGenerator";
+import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
 import { ModelRegistry, ModelStatus } from "./src/services/ModelRegistry";
+import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
@@ -33,6 +36,7 @@ const App: React.FC = () => {
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
   const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
+  const [playBeat, setPlayBeat] = useState<boolean>(false);
   const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -70,6 +74,12 @@ const App: React.FC = () => {
         noteOnRef.current(d1, d2);
       } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
         noteOffRef.current(d1);
+      } else if (type === 0xb0) {
+        // Control Change (Controller message)
+        // d1 = controller number (e.g. 1 = mod wheel)
+        // d2 = value (0–127)
+        // console.log("CC", d1, "value", d2);
+        controllerRef.current(d1, d2);
       }
     };
 
@@ -95,11 +105,12 @@ const App: React.FC = () => {
     initTranscriptionEngine();
 
     // Also set a default empty 4/4 score
-    setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
+    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
 
     return () => {
       isMounted = false;
       midiManager.offMessage(callback);
+      engineRef.current?.dispose();
     };
   }, []);
 
@@ -111,7 +122,7 @@ const App: React.FC = () => {
     if (!isRecording) {
       // Start - clear previous transcription
       engineRef.current.reset();
-      setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
+      setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
     }
     setIsRecording(!isRecording);
   };
@@ -127,13 +138,14 @@ const App: React.FC = () => {
     playNote,
     stopNote,
     stopAllNotes,
-    isLoaded: soundfontLoaded,
+    handleCC,
+    clickBeat,
     resume: resumeAudio,
   } = useSoundFont("acoustic_grand_piano");
 
   // For each MIDI note on/off, call handleMidiToScore and ask Transcription Engine to generate musicxml
   const updateSheetCB = useCallback((state: ScoreState) => {
-    const generatedXml = MusicXMLGenerator.generate(state);
+    const generatedXml = convertScoreToMusicXML(state);
     setXml(generatedXml);
   }, []);
 
@@ -168,6 +180,17 @@ const App: React.FC = () => {
     [selectedOutput, playNote],
   );
 
+  const sendController = useCallback(
+    (controllerNumber: number, value: number) => {
+      if (selectedOutput === "local") {
+        handleCC(controllerNumber, value);
+      } else {
+        midiManager.send(0xb0, controllerNumber, value);
+      }
+    },
+    [selectedOutput],
+  );
+
   useEffect(() => {
     if (selectedOutput !== "local") {
       stopAllNotes(); // Case we changed a new port, end all existing notes in SoundFont
@@ -185,10 +208,16 @@ const App: React.FC = () => {
         timestamp: now,
         type: "on",
       });
+      if (
+        playBeat &&
+        (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
+      ) {
+        clickBeat(downbeatProb > DOWNBEAT_THRES);
+      }
       setCurrBeatProb(beatProb);
       setCurrDownbeatProb(downbeatProb);
     },
-    [sendNoteOn, handleMidiToScore],
+    [sendNoteOn, handleMidiToScore, playBeat],
   );
 
   const noteOff = useCallback(
@@ -205,13 +234,29 @@ const App: React.FC = () => {
     },
     [sendNoteOff, handleMidiToScore],
   );
+  const controllerChange = useCallback(
+    (controllerNumber: number, value: number) => {
+      const now = performance.now();
+      sendController(controllerNumber, value);
+
+      handleMidiToScore({
+        controller: controllerNumber,
+        value,
+        timestamp: now,
+        type: "cc",
+      });
+    },
+    [sendController, handleMidiToScore],
+  );
 
   const noteOnRef = useRef(noteOn);
   const noteOffRef = useRef(noteOff);
+  const controllerRef = useRef(controllerChange);
   useEffect(() => {
     noteOnRef.current = noteOn;
     noteOffRef.current = noteOff;
-  }, [noteOn, noteOff]);
+    controllerRef.current = controllerChange;
+  }, [noteOn, noteOff, controllerChange]);
 
   const handleInputSourceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const id = e.target.value;
@@ -228,7 +273,7 @@ const App: React.FC = () => {
   // Auxiliary functions
   const clearScore = () => {
     engineRef.current.reset();
-    setXml(MusicXMLGenerator.generate(engineRef.current.getScoreState()));
+    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
   };
 
   const exportXml = () => {
@@ -242,6 +287,14 @@ const App: React.FC = () => {
     a.download = `piano_transcription_${new Date().getTime()}.musicxml`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const togglePlayBeat = () => {
+    setPlayBeat(!playBeat);
+  };
+
+  const debugBeat = () => {
+    clickBeat(Math.random() > 0.5);
   };
 
   return (
@@ -360,6 +413,19 @@ const App: React.FC = () => {
               >
                 <Trash2 size={14} className="text-slate-400" />
                 Clear Current Notes
+              </button>
+              <button
+                onClick={togglePlayBeat}
+                className="w-full py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-slate-100 transition-colors"
+              >
+                {playBeat ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                {playBeat ? "Mute Beat" : "Play Beat"}
+              </button>
+              <button
+                onClick={debugBeat}
+                className="w-full py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-slate-100 transition-colors"
+              >
+                Debug beat volume
               </button>
               <button
                 onClick={exportXml}
