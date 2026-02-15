@@ -5,6 +5,7 @@ import { Measure, RawMidiEvent, StructuredNote } from '../types/types';
 const INTERPOLATE_LEN = 8;
 const CHORD_THRES = 90; // a bit higher than MIR convention to resolve frequent beat prediction
 const MAX_QUARTER_MEASURE = 4; // If no downbeat predicted, measure will increase forever. Not ideal.
+const QUANTIZE_LEVEL = 12;
 
 // TODO sometimes the interpolator separates two nearby beats to different measures/positions, some weird bug with shift measure?
 
@@ -93,7 +94,6 @@ function applyScoreHeuristics(notes: StructuredNote[]): StructuredNote[] {
 
 export abstract class OnlineInterpolator {
     processBeat(beatTime: number,
-        isDownbeat: boolean,
         midiSegmentEvents: RawMidiEvent[]
     ): StructuredNote[] {
         // Update StructuredNote per beat received (for MIDI events in between)
@@ -106,128 +106,90 @@ export abstract class OnlineInterpolator {
  * Can create a GridOnlineInterpolator (reuse NaiveOnlineInterpolator's processBeat logic)
  */
 
+
 export class NaiveOnlineInterpolator extends OnlineInterpolator {
-    /**
-     * Naive in the sense that it only uses the latest two beat onsets to quantize notes
-     * No graphical model post processing.
-     */
     private beatTimes: number[] = [];
-    private structuredNotes: StructuredNote[] = []; // The complete list of score notes
-    private activeNotes = new Map<number, {
-        startTime: number;
-        structuredId: string;
-    }>();
+    private structuredNotes: StructuredNote[] = [];
+    private activeNotes = new Map<number, { startTime: number; structuredId: string }>();
 
     private currentMeasureNumber = 1;
     private currentMeasureQuarterOffset = 0;
-    private lastMeasureShiftTime = -1;
+    private lastMeasureShiftTime = -1000;
 
     private readonly quantLevel = 0.25;
 
     processBeat(
         beatTime: number,
-        isDownbeat: boolean,
         midiSegmentEvents: RawMidiEvent[]
     ): StructuredNote[] {
-        // Loop through each MIDI event and quantize its onset (both note-on, note-off)
-        const sortedMIDI = [...midiSegmentEvents].sort((a, b) => a.timestamp - b.timestamp)
-        const prevBeatTime = this.beatTimes.length > 0 ? this.beatTimes[this.beatTimes.length - 1] : midiSegmentEvents[0].timestamp
+        const sortedMIDI = [...midiSegmentEvents].sort((a, b) => a.timestamp - b.timestamp);
+        const prevBeatTime = this.beatTimes.length > 0
+            ? this.beatTimes[this.beatTimes.length - 1]
+            : (sortedMIDI.length > 0 ? sortedMIDI[0].timestamp : beatTime);
 
-        // Build beat grid, quantize according to current beat grid
-        const beatGrid = this.buildBeatGrid(prevBeatTime, beatTime)
-        if (!beatGrid || beatGrid.length < 1) {
-            console.warn("beatGrid absent or contains less than one elemnts! This is a bug")
-            return [];
-        }
-
+        const beatGrid = this.buildBeatGrid(prevBeatTime, beatTime);
         const EPS = 30;
-        const firstBeat = beatGrid[0];
-        const lastBeat = beatGrid[beatGrid.length - 1];
-        let measureShiftedThisNote = false;
-
-        // console.debug("MIDI events in this block:", midiSegmentEvents, "beatTimes:", this.beatTimes)
 
         for (const event of sortedMIDI) {
             const t = event.timestamp;
-            const isOnBeat = event.beatType != 'n'
-            const isOnDownbeat = event.beatType == 'db'
 
-            // Ensure event is inside grid bounds (allow small deviation)
-            if (t + EPS < firstBeat || t - EPS > lastBeat) {
-                console.warn("Interpolate note position but event outside of block. Skipping...", t, firstBeat, lastBeat)
-                continue;
-            }
-
-            // 1. Find beat interval containing this event
-            let gridIndex = -1; // Position in the beat grid (-> n beats)
-            let gridBeatShift = 0; // Sometimes a new measure starts in middle of the beatGrid. In such case we advance measure and set quarter note offset to 0
-
+            // 1. Determine grid interval
+            let gridIndex = 0;
             for (let i = 0; i < beatGrid.length - 1; i++) {
-                const start = beatGrid[i];
-                const end = beatGrid[i + 1];
-                if (t >= start - EPS && t < end + EPS) {
+                if (t >= beatGrid[i] - EPS && t < beatGrid[i + 1] + EPS) {
                     gridIndex = i;
                     break;
                 }
-            }
-            if (beatGrid.length == 1) { gridIndex = 0 }
-
-            if (gridIndex === -1) {
-                console.warn("Cannot find beat index for event:", event)
-                continue;
-            }
-
-            // 2. Handle measure break (do not allow one measure to have more than MAX_QUARTER)
-            const isChordWithLastShift = Math.abs(beatTime - this.lastMeasureShiftTime) < CHORD_THRES;
-
-            if (this.currentMeasureQuarterOffset + gridIndex - gridBeatShift > MAX_QUARTER_MEASURE) {
-                // quarterIndex should be: 0 + (quarteroffset + gridIndex - MAX_QUARTER) = gridIndex - gridBeatShift
-                // gridBeatShift = MAX_QUARTER - quarteroffset
-                gridBeatShift = gridIndex;  // gridIndex should either says the same or increment by 1 
-                this.currentMeasureNumber += 1
-                this.currentMeasureQuarterOffset = 0
-            }
-            else if (isOnDownbeat && !isChordWithLastShift) {
-                // Consecutive downbeat predicted, meaning all notes in midiSegment are on downbeat
-                if (beatGrid.length != 1) {
-                    console.warn("Processing consecutive downbeat but multiple beat:", beatGrid, 'beatTimes:', this.beatTimes)
-                }
-                this.currentMeasureNumber += 1;
-                this.currentMeasureQuarterOffset = 0;
-                this.lastMeasureShiftTime = beatTime;
-                measureShiftedThisNote = true;
-
-                // REVISION LOGIC: 
-                // If a downbeat is found, check if we previously added notes 
-                // (within CHORD_THRES) that should actually belong to this new measure.
-                this.reviseRecentNotes(beatTime);
             }
 
             const intervalStart = beatGrid[gridIndex];
             const intervalEnd = beatGrid.length > 1 ? beatGrid[gridIndex + 1] : intervalStart;
             const intervalDuration = intervalEnd - intervalStart;
 
-            // 3. Compute position inside this beat
-            const relative = intervalDuration == 0 ? 0 : (t - intervalStart) / intervalDuration;
+            // 2. Compute relative position and quantize
+            const relative = intervalDuration <= 0 ? 0 : (t - intervalStart) / intervalDuration;
+            const quantizedInBeat = Math.round(relative / this.quantLevel) * this.quantLevel;
 
-            // 4. Quantize inside beat
-            const quantizedInBeat = this.quantize(relative);
-            if (event.type == 'on' && (isOnDownbeat || isOnBeat) && (quantizedInBeat != 1 && quantizedInBeat != 0)) {
-                console.warn("Onbeat notes should have quantized position = 0 or 1:", event, 'relative:', relative)
+            // 3. Detect measure break triggers
+            const isDownbeatTrigger = event.beatType === 'db' && Math.abs(t - this.lastMeasureShiftTime) > CHORD_THRES;
+            // Check overflow based on the absolute position in the current measure
+            const currentPosInMeasure = this.currentMeasureQuarterOffset + gridIndex + quantizedInBeat;
+            const isOverflowTrigger = currentPosInMeasure >= MAX_QUARTER_MEASURE;
+
+            if (isDownbeatTrigger || isOverflowTrigger) {
+                this.currentMeasureNumber++;
+
+                // Recalibrate the offset so that the trigger point (gridIndex + quantized) becomes 0.0
+                // New logic: onset = newOffset + gridIndex + quantized = 0
+                this.currentMeasureQuarterOffset = -(gridIndex + quantizedInBeat);
+
+                if (isDownbeatTrigger) {
+                    this.lastMeasureShiftTime = t;
+                    this.reviseRecentNotes(t);
+                }
             }
 
-            // 5. Convert to position relative to first beat
-            const q = gridIndex - gridBeatShift + quantizedInBeat;
-            // console.debug("Process midi", event, "t:", t, 'beat grid:', beatGrid, "quantized q:", q, 'grididx:', gridIndex, 'relative:', relative)
+            // 4. Calculate onset relative to the (potentially just reset) measure
+            const onset = this.currentMeasureQuarterOffset + gridIndex + quantizedInBeat;
+            const isOnBeat = event.beatType === 'db' || event.beatType === 'b' || quantizedInBeat === 0;
 
             if (event.type === 'on') {
-                this.handleNoteOn(event, q, isOnBeat, isOnDownbeat);
-            } else {
-                this.handleNoteOff(event, q);
+                this.handleNoteOn(event, onset, isOnBeat);
+            } else if (event.type === 'off') {
+                this.handleNoteOff(event, onset);
             }
         }
 
-        this.currentMeasureQuarterOffset += beatGrid.length - 1; // case when chord:
+        // 5. Advance the metrical cursor for the next segment
+        // If we processed an interval (beatGrid.length > 1), we advance by that many quarters
+        this.currentMeasureQuarterOffset += (beatGrid.length - 1);
+
+        // Safety: If the offset naturally hits the limit exactly at the beat boundary
+        if (this.currentMeasureQuarterOffset >= MAX_QUARTER_MEASURE - 0.001) {
+            const wraps = Math.floor(this.currentMeasureQuarterOffset / MAX_QUARTER_MEASURE);
+            this.currentMeasureNumber += wraps;
+            this.currentMeasureQuarterOffset -= (wraps * MAX_QUARTER_MEASURE);
+        }
 
         this.beatTimes.push(beatTime);
         if (this.beatTimes.length > INTERPOLATE_LEN) {
@@ -237,89 +199,67 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
         return this.structuredNotes;
     }
 
-    reset() {
-        this.activeNotes = new Map<number, {
-            startTime: number;
-            structuredId: string;
-        }>();
-        this.structuredNotes = []
-        this.beatTimes = []
-        this.currentMeasureNumber = 1;
-        this.currentMeasureQuarterOffset = 0;
+    private buildBeatGrid(prevBeatTime: number, currBeatTime: number): number[] {
+        if (Math.abs(prevBeatTime - currBeatTime) < CHORD_THRES) {
+            return [currBeatTime];
+        }
+        return [prevBeatTime, currBeatTime];
     }
 
-    /**
-    * Revises notes added very recently (within CHORD_THRES) to move them
-    * to the new measure at onset 0 if they are part of a downbeat chord.
-    */
+    private handleNoteOn(event: RawMidiEvent, onset: number, isOnBeat: boolean) {
+        const id = `${event.timestamp}-${event.pitch}`;
+        const note: StructuredNote = {
+            id,
+            pitch: event.pitch,
+            onset: Math.max(0, Math.round(onset * 4) / 4),
+            duration: 0.5,
+            staff: event.pitch >= 60 ? 1 : 2,
+            voice: 1,
+            measure: this.currentMeasureNumber,
+            isOnBeat,
+            offlineFix: false
+        };
+        this.structuredNotes.push(note);
+        this.activeNotes.set(event.pitch, { startTime: event.timestamp, structuredId: id });
+    }
+
+    private handleNoteOff(event: RawMidiEvent, onsetAtOff: number) {
+        const active = this.activeNotes.get(event.pitch);
+        if (!active) return;
+
+        const note = this.structuredNotes.find(n => n.id === active.structuredId);
+        if (note) {
+            const absoluteOnsetAtOff = (this.currentMeasureNumber * MAX_QUARTER_MEASURE) + onsetAtOff;
+            const absoluteOnsetAtStart = (note.measure * MAX_QUARTER_MEASURE) + note.onset;
+            const duration = absoluteOnsetAtOff - absoluteOnsetAtStart;
+            note.duration = Math.max(0.25, Math.round(duration * 4) / 4);
+        }
+        this.activeNotes.delete(event.pitch);
+    }
+
     private reviseRecentNotes(downbeatTime: number) {
-        console.debug("Revise recent notes")
         for (let i = this.structuredNotes.length - 1; i >= 0; i--) {
             const note = this.structuredNotes[i];
-            // Extract timestamp from ID (format: "timestamp-pitch")
             const noteTimestamp = parseFloat(note.id.split('-')[0]);
-
             if (Math.abs(downbeatTime - noteTimestamp) < CHORD_THRES) {
-                // This note belongs to the chord that was just identified as a downbeat
                 note.measure = this.currentMeasureNumber;
                 note.onset = 0;
+                note.offlineFix = true;
             } else if (downbeatTime - noteTimestamp > CHORD_THRES * 1.5) {
-                // Too far back, stop searching
                 break;
             }
         }
     }
 
-    private buildBeatGrid(prevBeatTime: number, currBeatTime: number): number[] {
-        // Naive quantization (no FP/FN processing)
-        if (Math.abs(prevBeatTime - currBeatTime) < CHORD_THRES) {
-            return [currBeatTime]
-        }
-        return [prevBeatTime, currBeatTime]
-    }
-
-    private quantize(v: number): number {
-        return Math.round(v / this.quantLevel) * this.quantLevel; // round to floor, prevent going to the next beat unless within ESP deviation
-    }
-
-    private handleNoteOn(event: RawMidiEvent, onsetInBeat: number, isOnBeat: boolean, isOnDownbeat: boolean) {
-        const id = `${event.timestamp}-${event.pitch}`;
-
-        const note: StructuredNote = {
-            id,
-            pitch: event.pitch,
-            onset: isOnDownbeat ? 0 : this.currentMeasureQuarterOffset + onsetInBeat,
-            duration: 0.5,
-            staff: event.pitch > 60 ? 1 : 2,
-            voice: 1,
-            measure: this.currentMeasureNumber,
-            isOnBeat: isOnBeat || isOnDownbeat,
-            offlineFix: false
-        };
-
-        this.structuredNotes.push(note);
-
-        this.activeNotes.set(event.pitch, {
-            startTime: event.timestamp,
-            structuredId: id
-        });
-    }
-
-    private handleNoteOff(event: RawMidiEvent, onsetInBeat: number) {
-        const active = this.activeNotes.get(event.pitch);
-        if (!active) return;
-
-        const note = this.structuredNotes.find(n => n.id === active.structuredId);
-        if (!note) return;
-
-        // TODO update duration with actual event onset / offset score time
-        note.duration = 4 * (this.currentMeasureNumber - note.measure) - note.onset + this.currentMeasureQuarterOffset + onsetInBeat
-
-        this.activeNotes.delete(event.pitch);
+    reset() {
+        this.activeNotes.clear();
+        this.structuredNotes = [];
+        this.beatTimes = [];
+        this.currentMeasureNumber = 1;
+        this.currentMeasureQuarterOffset = 0;
+        this.lastMeasureShiftTime = -1000;
     }
 }
-
-
 
 function mean(arr: number[]): number {
     if (arr.length === 0) {

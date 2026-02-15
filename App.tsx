@@ -143,19 +143,24 @@ const App: React.FC = () => {
     resume: resumeAudio,
   } = useSoundFont("acoustic_grand_piano");
 
-  // For each MIDI note on/off, call handleMidiToScore and ask Transcription Engine to generate musicxml
+  // For each MIDI note on/off, call drawMidiToScore and ask Transcription Engine to generate musicxml
   const updateSheetCB = useCallback((state: ScoreState) => {
     const generatedXml = convertScoreToMusicXML(state);
     setXml(generatedXml);
   }, []);
 
-  const handleMidiToScore = useCallback(
+  const drawMidiToScore = useCallback(
     (event: RawMidiEvent) => {
-      if (!isRecordingRef.current) return [0, 0];
-      return engineRef.current.handleMidiEvent(event, updateSheetCB);
+      if (!isRecordingRef.current) return;
+      engineRef.current.drawMidiEvent(event, updateSheetCB);
     },
     [updateSheetCB],
   );
+
+  const trackBeatProb = useCallback((event: RawMidiEvent) => {
+    if (!isRecordingRef.current) return [0, 0];
+    return engineRef.current.trackBeatProb(event);
+  });
 
   // MIDI logic - sends to local soundfont or external synthesizer
   const sendNoteOn = useCallback(
@@ -201,13 +206,20 @@ const App: React.FC = () => {
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
       const now = performance.now();
-      sendNoteOn(inputPitch, velocity);
-      const [beatProb, downbeatProb] = handleMidiToScore({
+      const event = {
         pitch: inputPitch,
         velocity: velocity,
         timestamp: now,
         type: "on",
-      });
+      };
+
+      // 1. Audio/MIDI feedback must be priority #1
+      sendNoteOn(inputPitch, velocity);
+
+      // 2. Then, track beat probability
+      const [beatProb, downbeatProb] = trackBeatProb(event);
+
+      // Metronome click
       if (
         playBeat &&
         (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
@@ -216,8 +228,13 @@ const App: React.FC = () => {
       }
       setCurrBeatProb(beatProb);
       setCurrDownbeatProb(downbeatProb);
+
+      // 3. Finally, defer transcription logic so it doesn't block the next MIDI event
+      setTimeout(() => {
+        drawMidiToScore(event);
+      }, 0);
     },
-    [sendNoteOn, handleMidiToScore, playBeat],
+    [sendNoteOn, drawMidiToScore, playBeat],
   );
 
   const noteOff = useCallback(
@@ -225,28 +242,30 @@ const App: React.FC = () => {
       // console.debug("Calling noteOff", inputPitch);
       const now = performance.now();
       sendNoteOff(inputPitch);
-      handleMidiToScore({
-        pitch: inputPitch,
-        velocity: 0,
-        timestamp: now,
-        type: "off",
-      });
+      setTimeout(() => {
+        drawMidiToScore({
+          pitch: inputPitch,
+          velocity: 0,
+          timestamp: now,
+          type: "off",
+        });
+      }, 0);
     },
-    [sendNoteOff, handleMidiToScore],
+    [sendNoteOff, drawMidiToScore],
   );
   const controllerChange = useCallback(
     (controllerNumber: number, value: number) => {
       const now = performance.now();
       sendController(controllerNumber, value);
 
-      handleMidiToScore({
+      drawMidiToScore({
         controller: controllerNumber,
         value,
         timestamp: now,
         type: "cc",
       });
     },
-    [sendController, handleMidiToScore],
+    [sendController, drawMidiToScore],
   );
 
   const noteOnRef = useRef(noteOn);

@@ -8,7 +8,6 @@ export interface RawMidiEvent {
   timestamp: number;
   type: 'on' | 'off' | 'cc';
   beatType?: 'b' | 'db' | 'n' // Beat, downbeat, normal
-
 }
 
 // Added to resolve import error in App.tsx
@@ -25,8 +24,11 @@ export interface StructuredNote {
   staff: number;    // 1 for Right hand, 2 for Left hand
   voice: number;
   measure: number; // Measure number
-  isOnBeat: boolean;
-  offlineFix: boolean;
+
+  // Helper variables
+  isOnBeat?: boolean;
+  isDownbeat?: boolean; // Tracking for time signature inference
+  offlineFix?: boolean;
 }
 
 export interface Measure {

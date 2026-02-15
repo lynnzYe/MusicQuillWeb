@@ -16,7 +16,7 @@ export function convertScoreToMusicXML(score: ScoreState): string {
   });
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">
+<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 3.1 Partwise//EN" "http://www.musicxml.org/dtds/musicxml.org/dtds/partwise.dtd">
 <score-partwise version="3.1">
   <part-list>
     <score-part id="P1">
@@ -58,9 +58,7 @@ function buildMeasureXml(measure: Measure, isFirstMeasure: boolean): string {
   voiceKeys.forEach((key, idx) => {
     const [staff, voice] = key.split('-').map(Number);
     const xmlVoice = staff === 1 ? voice : (voice + 4);
-
     xml += renderVoiceLine(voiceMap.get(key)!, totalDivs, staff, xmlVoice);
-
     if (idx < voiceKeys.length - 1) {
       xml += `<backup><duration>${totalDivs}</duration></backup>`;
     }
@@ -81,14 +79,12 @@ function buildMeasureXml(measure: Measure, isFirstMeasure: boolean): string {
 function renderVoiceLine(notes: StructuredNote[], totalDivs: number, staff: number, voice: number): string {
   let xml = '';
   let cursor = 0;
-
   const onsetMap = new Map<number, StructuredNote[]>();
   notes.forEach(n => {
     const onsetDivs = Math.round(n.onset * DIVISIONS);
     if (!onsetMap.has(onsetDivs)) onsetMap.set(onsetDivs, []);
     onsetMap.get(onsetDivs)!.push(n);
   });
-
   const sortedOnsets = Array.from(onsetMap.keys()).sort((a, b) => a - b);
 
   sortedOnsets.forEach(onsetDivs => {
@@ -96,10 +92,8 @@ function renderVoiceLine(notes: StructuredNote[], totalDivs: number, staff: numb
       xml += decomposeDuration(onsetDivs - cursor, staff, voice, true);
       cursor = onsetDivs;
     }
-
     const chord = onsetMap.get(onsetDivs)!;
     const durDivs = Math.round(chord[0].duration * DIVISIONS);
-
     chord.forEach((n, i) => {
       xml += createNoteXml(n, durDivs, i > 0, staff, voice);
     });
@@ -122,7 +116,6 @@ function decomposeDuration(duration: number, staff: number, voice: number, isRes
     { type: 'eighth', val: 0.5 * DIVISIONS },
     { type: '16th', val: 0.25 * DIVISIONS }
   ];
-
   while (remaining > 0) {
     const std = standards.find(s => s.val <= remaining + 2) || standards[standards.length - 1];
     const actual = Math.min(std.val, remaining);
@@ -144,13 +137,9 @@ function createNoteXml(note: StructuredNote, duration: number, isChord: boolean,
   const { type, dots } = getNoteTypeAndDots(duration);
 
   let noteColor = COLOR_DEFAULT;
-  if (note.isOnBeat && note.offlineFix) {
-    noteColor = COLOR_PERFECT;
-  } else if (note.isOnBeat) {
-    noteColor = COLOR_ON_BEAT;
-  } else if (note.offlineFix) {
-    noteColor = COLOR_OFFLINE_FIX;
-  }
+  if (note.isOnBeat && note.offlineFix) noteColor = COLOR_PERFECT;
+  else if (note.isOnBeat) noteColor = COLOR_ON_BEAT;
+  else if (note.offlineFix) noteColor = COLOR_OFFLINE_FIX;
 
   let xml = `<note color="${noteColor}">
     ${isChord ? '<chord/>' : ''}
@@ -158,11 +147,7 @@ function createNoteXml(note: StructuredNote, duration: number, isChord: boolean,
     <duration>${Math.round(duration)}</duration>
     <voice>${voice}</voice>
     <type>${type}</type>`;
-
-  for (let i = 0; i < dots; i++) {
-    xml += '<dot/>';
-  }
-
+  for (let i = 0; i < dots; i++) xml += '<dot/>';
   xml += `<staff>${staff}</staff></note>`;
   return xml;
 }
@@ -179,8 +164,7 @@ function groupNotesByStaffVoice(notes: StructuredNote[]) {
 
 function getNoteTypeAndDots(duration: number): { type: string, dots: number } {
   const q = duration / DIVISIONS;
-  const EPS = 0.05; // Metrical epsilon
-
+  const EPS = 0.05;
   if (q >= 4.0 - EPS) return { type: 'whole', dots: 0 };
   if (q >= 3.0 - EPS) return { type: 'half', dots: 1 };
   if (q >= 2.0 - EPS) return { type: 'half', dots: 0 };

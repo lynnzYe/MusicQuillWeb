@@ -9,6 +9,10 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   const osmdRef = useRef<any>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const renderTimeoutRef = useRef<number | null>(null);
+  const isRenderingRef = useRef<boolean>(false);
+  const pendingXmlRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -56,6 +60,11 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
       console.error("OSMD Init Error:", err);
       setError("Failed to initialize score renderer.");
     }
+
+    return () => {
+      if (renderTimeoutRef.current)
+        window.clearTimeout(renderTimeoutRef.current);
+    };
   }, []);
 
   const updateScore = async (content: string) => {

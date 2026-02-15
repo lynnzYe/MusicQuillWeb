@@ -65,14 +65,27 @@ export class TranscriptionEngine {
     this.models.disposeAll()
   }
 
+  trackBeatProb(event: RawMidiEvent) {
+    if (event.type === 'on') {
+      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      this.beatProbs.push(beatProb)
+      this.downbeatProbs.push(downbeatProb)
+    }
+    let retBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
+    let retDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
+    return [retBeatProb, retDownbeatProb]
+  }
+
   /**
-   * Main entry point for new MIDI events.
+   * Main entry point for drawing new MIDI events.
    * Various update frequency depending on the model type
+   * 
+   * OSMD rendering is computation heavy. You might want to decouple beat tracking from score rendering
    * 
    * [Online Midi Beat Tracking]
    * - Only triggers a callback (updateSheetCB) when a logical 'block' (beat) is finalized.
    */
-  handleMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void) {
+  drawMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void, predBeatProb?: number, predDownbeatProb?: number) {
     if (!this.models.isAllLoaded) {
       console.warn("TranscriptionEngine: models are not all loaded!")
       return
@@ -84,26 +97,27 @@ export class TranscriptionEngine {
     this.rawEvents.push(event);
     this.currentBlockMidi.push(event);
 
-    let currBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
-    let currDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
+    // let retBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
+    // let retDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
 
     if (event.type === 'on') {
       this.activeNotes.set(event.pitch, event);
 
       // Inference for beat tracking
-      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      let [beatProb, downbeatProb] = [0, 0]
+      if (predBeatProb == null || predDownbeatProb == null) {
+        [beatProb, downbeatProb] = this.trackBeatProb(event);
+      } else {
+        [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
+      }
       // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
-      currBeatProb = beatProb
-      currDownbeatProb = downbeatProb
       event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
-      this.beatProbs.push(beatProb)
-      this.downbeatProbs.push(downbeatProb)
       // console.debug("Beat prob:", beatProb, downbeatProb)
 
       // If we detect a beat (>0.5 prob), we commit the current block of notes
       if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
         // console.debug("Beat predicted:", beatProb, downbeatProb)
-        const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, downbeatProb > DOWNBEAT_THRES, this.currentBlockMidi)
+        const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
         this.currentBlockMidi = [] // Clear pending MIDI
         // console.debug("new Struct Note list:", newStructNotes)
         this.measures = convertStructuredNotesToMeasures(newStructNotes) // Replace all measures with updated StructuredNotes
@@ -118,7 +132,6 @@ export class TranscriptionEngine {
     } else {
       console.warn("received unknown event type:", event)
     }
-    return [currBeatProb, currDownbeatProb]
   }
 
 
