@@ -7,11 +7,10 @@ interface ScoreDisplayProps {
 const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const osmdRef = useRef<any>(null);
-  const [error, setError] = useState<string | null>(null);
-
   const renderTimeoutRef = useRef<number | null>(null);
   const isRenderingRef = useRef<boolean>(false);
   const pendingXmlRef = useRef<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -27,7 +26,6 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
     }
 
     try {
-      // Initialize OSMD with explicit autobeam and coloring mode
       const osmd = new OSMD(containerRef.current, {
         autoResize: true,
         drawPartNames: false,
@@ -37,23 +35,46 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
         renderLayout: "vertical",
         backend: "svg",
         fillEmptyMeasures: true,
-        autoBeam: true, // Enable automatic beaming of notes
-        coloringMode: 0, // 0 = XML (use color attributes from MusicXML)
+        autoBeam: true,
+        coloringMode: 0,
         drawLyrics: false,
         drawFingerings: false,
       });
 
       osmdRef.current = osmd;
 
-      // Configure global rules
       const rules = osmd.rules;
-      rules.AutoBeam = true;
-      rules.AutoBeamOptions.BeamMiddleOnHold = true;
-      rules.AutoBeamOptions.BeamOverRests = false;
-      rules.FixedMeasuresPerLine = 3;
-      rules.EvenlySpreadMeasureWidths = true;
-      rules.MinDistanceBetweenSystems = 40;
-      rules.StaffDistance = 25;
+
+      // 1. DISABLE EVEN SPREADING
+      // This is the most important fix. If true, OSMD forces measures to be equal width,
+      // which crushes dense measures and stretches sparse ones.
+      rules.EvenlySpreadMeasureWidths = false;
+
+      // 2. RHYTHMIC SPACING
+      // Increase these to add more "air" between notes based on their duration
+      rules.VoiceSpacingAddend = 5.0; // Extra space for every note
+      rules.VoiceSpacingMultiplier = 1.4; // Multiplier for rhythmic duration spacing
+
+      // 3. MINIMUM BOUNDARIES
+      // Force notes to stay away from each other
+      rules.MinimumNoteDistance = 12.0;
+      rules.PreferredNoteDistance = 15.0;
+      rules.NoteToNoteMargin = 8.0;
+
+      // 4. MEASURE PADDING
+      // Since EvenlySpreadMeasureWidths is false, these margins are now respected.
+      rules.MeasureLeftDistance = 15.0; // Padding after the left barline
+      rules.MeasureRightDistance = 15.0; // Padding before the right barline
+
+      // 5. VERTICAL SPACING
+      rules.StaffDistance = 40;
+      rules.MinDistanceBetweenSystems = 60;
+      rules.BetweenStaffDistance = 20;
+
+      osmd.setOptions({
+        drawInvisibleControls: false,
+        drawHiddenNotes: false,
+      });
 
       if (xml) updateScore(xml);
     } catch (err) {
@@ -64,13 +85,22 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
     return () => {
       if (renderTimeoutRef.current)
         window.clearTimeout(renderTimeoutRef.current);
+      if (osmdRef.current) {
+        try {
+          osmdRef.current.clear();
+        } catch (e) {}
+      }
     };
   }, []);
 
-  const updateScore = async (content: string) => {
-    if (!osmdRef.current) return;
+  const performRender = async (content: string) => {
+    if (!osmdRef.current || isRenderingRef.current) {
+      pendingXmlRef.current = content;
+      return;
+    }
+
+    isRenderingRef.current = true;
     try {
-      // Basic validation to prevent crashing on empty/malformed blocks
       if (
         !content.includes("<score-partwise") ||
         !content.includes("</score-partwise>")
@@ -78,16 +108,28 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
         return;
 
       await osmdRef.current.load(content);
-
-      // Ensure zoom and render settings are maintained
-      osmdRef.current.zoom = 0.85;
-
+      // Zoom factor: Lower zoom gives more space for the wide measures we are creating
+      osmdRef.current.zoom = 0.75;
       osmdRef.current.render();
       setError(null);
     } catch (err) {
-      // Silently suppress partial update errors during real-time transcription
       console.debug("Score update suppressed:", err);
+    } finally {
+      isRenderingRef.current = false;
+      if (pendingXmlRef.current) {
+        const next = pendingXmlRef.current;
+        pendingXmlRef.current = null;
+        performRender(next);
+      }
     }
+  };
+
+  const updateScore = (content: string) => {
+    if (renderTimeoutRef.current) window.clearTimeout(renderTimeoutRef.current);
+
+    renderTimeoutRef.current = window.setTimeout(() => {
+      performRender(content);
+    }, 30);
   };
 
   useEffect(() => {
@@ -102,7 +144,7 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
             className={`w-2 h-2 rounded-full ${error ? "bg-red-500" : "bg-emerald-500 animate-pulse"}`}
           />
           <h2 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-            Sync-Corrected Score View
+            Studio-Grade Layout
           </h2>
         </div>
         <div className="flex gap-4">

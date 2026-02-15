@@ -137,8 +137,8 @@ function createNoteXml(note: StructuredNote, duration: number, isChord: boolean,
   const { type, dots } = getNoteTypeAndDots(duration);
 
   let noteColor = COLOR_DEFAULT;
-  if (note.isOnBeat && note.offlineFix) noteColor = COLOR_PERFECT;
-  else if (note.isOnBeat) noteColor = COLOR_ON_BEAT;
+  if (note.midiEvent?.beatType != 'n' && note.offlineFix) noteColor = COLOR_PERFECT;
+  else if (note.midiEvent?.beatType != 'n') noteColor = COLOR_ON_BEAT;
   else if (note.offlineFix) noteColor = COLOR_OFFLINE_FIX;
 
   let xml = `<note color="${noteColor}">

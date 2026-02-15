@@ -26,8 +26,7 @@ export interface StructuredNote {
   measure: number; // Measure number
 
   // Helper variables
-  isOnBeat?: boolean;
-  isDownbeat?: boolean; // Tracking for time signature inference
+  midiEvent?: RawMidiEvent // Tracking for time signature inference 
   offlineFix?: boolean;
 }
 

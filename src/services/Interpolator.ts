@@ -3,16 +3,17 @@
 import { Measure, RawMidiEvent, StructuredNote } from '../types/types';
 
 const INTERPOLATE_LEN = 8;
-const CHORD_THRES = 90; // a bit higher than MIR convention to resolve frequent beat prediction
+const CHORD_THRES = 110; // a bit higher than MIR convention to resolve frequent beat prediction
 const MAX_QUARTER_MEASURE = 4; // If no downbeat predicted, measure will increase forever. Not ideal.
-const QUANTIZE_LEVEL = 12;
+const QUANTIZE_LEVEL = 0.25;
 
 // TODO sometimes the interpolator separates two nearby beats to different measures/positions, some weird bug with shift measure?
 
 
 /**
  * Converts a flat array of StructuredNotes into grouped Measures,
- * performing duration cleanup for score aesthetics.
+ * using predicted beats to calculate dynamic time signatures and strictly
+ * clipping durations to avoid overlap and boundary violations.
  */
 export function convertStructuredNotesToMeasures(
     structNotes: StructuredNote[]
@@ -21,7 +22,7 @@ export function convertStructuredNotesToMeasures(
         return [{ number: 1, notes: [], timeSignature: [4, 4], keySignature: 0 }];
     }
 
-    // 1. Group notes by measure
+    // 1. Group notes by their assigned measure number
     const measureMap = new Map<number, StructuredNote[]>();
     for (const note of structNotes) {
         if (!measureMap.has(note.measure)) measureMap.set(note.measure, []);
@@ -31,66 +32,102 @@ export function convertStructuredNotesToMeasures(
     const sortedMeasureNumbers = Array.from(measureMap.keys()).sort((a, b) => a - b);
     const measures: Measure[] = [];
 
-    for (const measureNumber of sortedMeasureNumbers) {
-        const rawNotes = measureMap.get(measureNumber)!;
-        const cleanedNotes = applyScoreHeuristics(rawNotes);
+    for (let i = 0; i < sortedMeasureNumbers.length; i++) {
+        const mNum = sortedMeasureNumbers[i];
+        const rawNotes = measureMap.get(mNum)!;
+
+        // 2. Infer Time Signature from beat labels
+        const beatNotes = rawNotes.filter(n => n.midiEvent && n.midiEvent.beatType !== 'n');
+
+        let inferredBeats = 4; // Default to 4
+        if (beatNotes.length > 0) {
+            const maxBeatOnset = Math.max(...beatNotes.map(n => n.onset));
+            inferredBeats = Math.round(maxBeatOnset) + 1;
+        } else {
+            // Fallback to content-based extent if no beats were specifically predicted
+            const maxExtent = rawNotes.reduce((max, n) => Math.max(max, n.onset + n.duration), 0);
+            inferredBeats = Math.max(1, Math.ceil(maxExtent));
+        }
+
+        // Clamp to a reasonable range
+        inferredBeats = Math.min(MAX_QUARTER_MEASURE, Math.max(1, inferredBeats));
+
+        // 3. Apply strict clipping heuristics
+        const cleanedNotes = applyScoreHeuristics(rawNotes, inferredBeats);
 
         measures.push({
-            number: measureNumber,
+            number: mNum,
             notes: cleanedNotes,
-            timeSignature: [4, 4],
+            timeSignature: [inferredBeats, 4],
             keySignature: 0
         });
     }
-
+    // console.debug("Mm:", measures)
     return measures;
 }
 
 /**
  * Heuristic cleanup for transcription aesthetics:
- * 1. Fills gaps between notes on the same staff if < 1 quarter.
- * 2. Strictly cut off durations extending beyond current measure boundary (4/4 assumed).
+ * 1. Clips durations so they never exceed the next note's onset in the same staff/voice.
+ * 2. Clips durations and onsets to stay within the inferred measure boundary.
  */
-function applyScoreHeuristics(notes: StructuredNote[]): StructuredNote[] {
-    // Deep copy to avoid mutating original state before cleanup logic
-    const result = notes.map(n => ({ ...n })).sort((a, b) => (a.staff - b.staff) || (a.onset - b.onset));
-    const MEASURE_LENGTH = 4.0;
+function applyScoreHeuristics(notes: StructuredNote[], measureLength: number): StructuredNote[] {
+    // Sort primarily by staff and onset for sequential processing
+    const sorted = notes.map(n => ({ ...n })).sort((a, b) => {
+        if (a.staff !== b.staff) return a.staff - b.staff;
+        if (a.voice !== b.voice) return a.voice - b.voice;
+        return a.onset - b.onset;
+    });
 
-    // 1. Gap Filling Per Staff
-    for (let s = 1; s <= 2; s++) {
-        const staffNotes = result.filter(n => n.staff === s);
-        for (let i = 0; i < staffNotes.length - 1; i++) {
-            const curr = staffNotes[i];
-            const next = staffNotes[i + 1];
+    const result: StructuredNote[] = [];
 
-            const gap = next.onset - (curr.onset + curr.duration);
-            // If rest < 1.0 quarters, extend the current note to meet the next onset
-            if (gap > 0 && gap < 1.0) {
-                curr.duration = Math.round((next.onset - curr.onset) * 4) / 4;
-                // curr.offlineFix = true;
+    // Group notes by staff-voice keys for sequential duration capping
+    const grouped: Record<string, StructuredNote[]> = {};
+    for (const note of sorted) {
+        const key = `${note.staff}-${note.voice || 1}`;
+        if (!grouped[key]) grouped[key] = [];
+        grouped[key].push(note);
+    }
+
+    for (const key in grouped) {
+        const voiceNotes = grouped[key];
+        for (let i = 0; i < voiceNotes.length; i++) {
+            const curr = voiceNotes[i];
+
+            // A. Ensure onset is within bounds
+            if (curr.onset >= measureLength) {
+                curr.onset = Math.max(0, measureLength - 0.25);
             }
+
+            // B. Determine Max Possible Duration
+            let maxPossibleDuration = measureLength - curr.onset;
+
+            // If there's a next note in this voice, cap duration at its onset
+            if (i < voiceNotes.length - 1) {
+                const next = voiceNotes[i + 1];
+                const distanceToNext = next.onset - curr.onset;
+                if (distanceToNext > 0) {
+                    maxPossibleDuration = Math.min(maxPossibleDuration, distanceToNext);
+                }
+            }
+
+            // C. Finalize and quantize duration
+            if (curr.duration > maxPossibleDuration) {
+                curr.duration = Math.max(0.25, Math.round(maxPossibleDuration * 4) / 4);
+            } else {
+                curr.duration = Math.round(curr.duration * 4) / 4;
+            }
+
+            // Ensure min duration
+            if (curr.duration <= 0) curr.duration = 0.25;
+
+            result.push(curr);
         }
     }
 
-    // 2. Strict Measure Cutoff
-    for (const note of result) {
-        if (note.onset + note.duration > MEASURE_LENGTH) {
-            // Don't move the onset, but clip the duration
-            const remaining = MEASURE_LENGTH - note.onset;
-            // If remaining space is negligible, force a 16th note (0.25)
-            note.duration = Math.max(0.25, Math.round(remaining * 4) / 4);
-            // note.offlineFix = true;
-        }
-
-        // Safety check for duration validity
-        if (note.duration <= 0) {
-            note.duration = 0.25;
-            // note.offlineFix = true;
-        }
-    }
-
-    return result;
+    return result.sort((a, b) => (a.staff - b.staff) || (a.onset - b.onset));
 }
+
 
 export abstract class OnlineInterpolator {
     processBeat(beatTime: number,
@@ -116,7 +153,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
     private currentMeasureQuarterOffset = 0;
     private lastMeasureShiftTime = -1000;
 
-    private readonly quantLevel = 0.25;
+    private readonly quantLevel = QUANTIZE_LEVEL;
 
     processBeat(
         beatTime: number,
@@ -216,7 +253,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             staff: event.pitch >= 60 ? 1 : 2,
             voice: 1,
             measure: this.currentMeasureNumber,
-            isOnBeat,
+            midiEvent: event,
             offlineFix: false
         };
         this.structuredNotes.push(note);
@@ -232,7 +269,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             const absoluteOnsetAtOff = (this.currentMeasureNumber * MAX_QUARTER_MEASURE) + onsetAtOff;
             const absoluteOnsetAtStart = (note.measure * MAX_QUARTER_MEASURE) + note.onset;
             const duration = absoluteOnsetAtOff - absoluteOnsetAtStart;
-            note.duration = Math.max(0.25, Math.round(duration * 4) / 4);
+            note.duration = Math.max(QUANTIZE_LEVEL, Math.round(duration * 4) / 4);
         }
         this.activeNotes.delete(event.pitch);
     }
@@ -283,7 +320,7 @@ export class GraphicalOnlineInterpolator {
     private currentMeasureNumber = 1;
     private currentMeasureQuarterOffset = 0;
 
-    private readonly quantLevel = 0.25;
+    private readonly quantLevel = QUANTIZE_LEVEL;
 
     processBeat(
         beatTime: number,
@@ -416,7 +453,7 @@ export class GraphicalOnlineInterpolator {
             staff: event.pitch < 60 ? 2 : 1,
             voice: 1,
             measure: this.currentMeasureNumber,
-            isOnBeat: false,
+            midiEvent: event,
             offlineFix: false
         };
 
