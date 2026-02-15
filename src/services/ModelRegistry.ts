@@ -1,10 +1,6 @@
 import OnlineMBT from "../model/OnlineMBT";
+import { ModelStatus } from "../types/types";
 
-
-export interface ModelStatus {
-    name: string;
-    passedTest: boolean;
-}
 
 export class ModelRegistry {
     beatTracker?: OnlineMBT;

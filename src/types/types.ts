@@ -45,3 +45,8 @@ export enum TranscriptionMode {
   ONLINE = 'ONLINE',
   OFFLINE = 'OFFLINE'
 }
+
+export interface ModelStatus {
+  name: string;
+  passedTest: boolean;
+}

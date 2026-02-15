@@ -4,10 +4,11 @@ import {
   RawMidiEvent,
   Measure,
   StructuredNote,
-  ScoreState
+  ScoreState,
+  ModelStatus
 } from '../types/types';
 import { convertStructuredNotesToMeasures, NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
-import { ModelRegistry, ModelStatus } from './ModelRegistry';
+import { ModelRegistry } from './ModelRegistry';
 
 
 
@@ -66,7 +67,7 @@ export class TranscriptionEngine {
   }
 
   trackBeatProb(event: RawMidiEvent) {
-    if (event.type === 'on') {
+    if (event.type === 'on' && this.models.beatTracker) {
       const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
       this.beatProbs.push(beatProb)
       this.downbeatProbs.push(downbeatProb)

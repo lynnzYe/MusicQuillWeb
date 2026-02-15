@@ -13,14 +13,19 @@ import {
   VolumeX,
 } from "lucide-react";
 
-import { ScoreState, RawMidiEvent, MidiPortInfo } from "./src/types/types";
+import {
+  ScoreState,
+  RawMidiEvent,
+  MidiPortInfo,
+  ModelStatus,
+} from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
 import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
 import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
-import { ModelRegistry, ModelStatus } from "./src/services/ModelRegistry";
+import { ModelRegistry } from "./src/services/ModelRegistry";
 import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
 
 const App: React.FC = () => {
