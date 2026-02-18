@@ -1,9 +1,12 @@
+import { HandSeparator } from "../model/HandSeparator";
 import OnlineMBT from "../model/OnlineMBT";
 import { ModelStatus } from "../types/types";
 
 
 export class ModelRegistry {
     beatTracker?: OnlineMBT;
+    handSeparator?: HandSeparator;
+
     // measurePredictor: MeasureModel;
     private loaded: boolean = false
 
@@ -19,11 +22,14 @@ export class ModelRegistry {
         this.beatTracker = new OnlineMBT();
         try {
             await this.beatTracker.init();
-            modelStats.push({ name: 'onlineMBT', passedTest: true })
+            modelStats.push({ name: 'OnlineMBT', passedTest: true })
         } catch (err) {
-            modelStats.push({ name: 'onlineMBT', passedTest: false })
+            modelStats.push({ name: 'OnlineMBT', passedTest: false })
             this.loaded = false
         }
+
+        this.handSeparator = new HandSeparator();
+        modelStats.push({ name: "OnlineHandSeparator", passedTest: true })
 
         // this.measurePredictor = new MeasureModel();
         // await this.measurePredictor.loadModel();
@@ -33,6 +39,7 @@ export class ModelRegistry {
 
     resetAll() {
         this.beatTracker?.reset()
+        this.handSeparator?.reset()
         // Do this for all other models
     }
 

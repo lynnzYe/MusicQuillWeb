@@ -1,7 +1,7 @@
 import React from "react";
 import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
-import { ModelStatus } from "../services/ModelRegistry";
 import { BEAT_THRES, DOWNBEAT_THRES } from "../model/OnlineMBT";
+import { ModelStatus } from "../types/types";
 
 interface EngineStatusProps {
   models: ModelStatus[];

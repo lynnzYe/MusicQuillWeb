@@ -250,7 +250,8 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             pitch: event.pitch,
             onset: Math.max(0, Math.round(onset * 4) / 4),
             duration: 0.5,
-            staff: event.pitch >= 60 ? 1 : 2,
+            staff: event.handType == null ? (event.pitch >= 60 ? 1 : 2) :
+                (event.handType == 'treble' ? 1 : 2),
             voice: 1,
             measure: this.currentMeasureNumber,
             midiEvent: event,

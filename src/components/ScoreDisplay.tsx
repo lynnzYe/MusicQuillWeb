@@ -11,6 +11,7 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   const isRenderingRef = useRef<boolean>(false);
   const pendingXmlRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const throttleRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -33,7 +34,7 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
         drawSubtitle: false,
         drawComposer: false,
         renderLayout: "vertical",
-        backend: "svg",
+        backend: "canvas",
         fillEmptyMeasures: true,
         autoBeam: true,
         coloringMode: 0,
@@ -125,15 +126,25 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   };
 
   const updateScore = (content: string) => {
-    if (renderTimeoutRef.current) window.clearTimeout(renderTimeoutRef.current);
-
-    renderTimeoutRef.current = window.setTimeout(() => {
-      performRender(content);
-    }, 30);
+    performRender(content);
   };
 
   useEffect(() => {
-    if (xml) updateScore(xml);
+    if (!xml) return;
+
+    if (throttleRef.current) {
+      window.clearTimeout(throttleRef.current);
+    }
+
+    throttleRef.current = window.setTimeout(() => {
+      updateScore(xml);
+    }, 150); // try 150ms
+
+    return () => {
+      if (throttleRef.current) {
+        window.clearTimeout(throttleRef.current);
+      }
+    };
   }, [xml]);
 
   return (

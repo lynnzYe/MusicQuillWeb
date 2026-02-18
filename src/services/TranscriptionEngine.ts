@@ -77,6 +77,10 @@ export class TranscriptionEngine {
     return [retBeatProb, retDownbeatProb]
   }
 
+  predictHandType(event: RawMidiEvent) {
+    return this.models.handSeparator.classify(event.pitch)
+  }
+
   /**
    * Main entry point for drawing new MIDI events.
    * Various update frequency depending on the model type
@@ -113,6 +117,7 @@ export class TranscriptionEngine {
       }
       // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
       event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
+      event.handType = this.predictHandType(event)
       // console.debug("Beat prob:", beatProb, downbeatProb)
 
       // If we detect a beat (>0.5 prob), we commit the current block of notes
