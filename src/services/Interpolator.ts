@@ -16,7 +16,8 @@ const QUANTIZE_LEVEL = 0.25;
  * clipping durations to avoid overlap and boundary violations.
  */
 export function convertStructuredNotesToMeasures(
-    structNotes: StructuredNote[]
+    structNotes: StructuredNote[],
+    cleanupRest: boolean = true
 ): Measure[] {
     if (structNotes.length === 0) {
         return [{ number: 1, notes: [], timeSignature: [4, 4], keySignature: 0 }];
@@ -53,7 +54,7 @@ export function convertStructuredNotesToMeasures(
         inferredBeats = Math.min(MAX_QUARTER_MEASURE, Math.max(1, inferredBeats));
 
         // 3. Apply strict clipping heuristics
-        const cleanedNotes = applyScoreHeuristics(rawNotes, inferredBeats);
+        const cleanedNotes = applyScoreHeuristics(rawNotes, inferredBeats, cleanupRest);
 
         measures.push({
             number: mNum,
@@ -71,7 +72,7 @@ export function convertStructuredNotesToMeasures(
  * 1. Clips durations so they never exceed the next note's onset in the same staff/voice.
  * 2. Clips durations and onsets to stay within the inferred measure boundary.
  */
-function applyScoreHeuristics(notes: StructuredNote[], measureLength: number): StructuredNote[] {
+function applyScoreHeuristics(notes: StructuredNote[], measureLength: number, cleanupRest: boolean = false): StructuredNote[] {
     // Sort primarily by staff and onset for sequential processing
     const sorted = notes.map(n => ({ ...n })).sort((a, b) => {
         if (a.staff !== b.staff) return a.staff - b.staff;
@@ -99,39 +100,52 @@ function applyScoreHeuristics(notes: StructuredNote[], measureLength: number): S
                 curr.onset = Math.max(0, measureLength - 0.25);
             }
 
-            // B. Determine Max Possible Duration
-            let maxPossibleDuration = measureLength - curr.onset;
-
-            // If there's a next note in this voice, cap duration at its onset
-            if (i < voiceNotes.length - 1) {
-                const next = voiceNotes[i + 1];
-                const distanceToNext = next.onset - curr.onset;
-                if (distanceToNext > 0) {
-                    maxPossibleDuration = Math.min(maxPossibleDuration, distanceToNext);
+            // 2. Find the next onset in this voice that is strictly greater than current onset
+            // This ensures that all notes in a chord have the same 'availableSpace' relative to the next event.
+            let nextOnset = measureLength;
+            for (let j = 0; j < voiceNotes.length; j++) {
+                // Use a small epsilon to safely handle floating point precision
+                if (voiceNotes[j].onset > curr.onset + 0.01) {
+                    if (voiceNotes[j].onset < nextOnset) {
+                        nextOnset = voiceNotes[j].onset;
+                    }
                 }
             }
 
-            // C. Finalize and quantize duration
-            if (curr.duration > maxPossibleDuration) {
-                curr.duration = Math.max(0.25, Math.round(maxPossibleDuration * 4) / 4);
-            } else {
-                curr.duration = Math.round(curr.duration * 4) / 4;
+            const availableSpace = nextOnset - curr.onset;
+
+            // Quantize current duration to the 16th grid (0.25)
+            curr.duration = Math.round(curr.duration * 4) / 4;
+
+            if (cleanupRest) {
+                const gap = availableSpace - curr.duration;
+                // If the gap is small (<= 0.5 quarters, which covers 8th and 16th rests), 
+                // extend the note to meet the next note's onset.
+                if (gap > 0 && gap <= 0.51) {
+                    curr.duration = availableSpace;
+                }
             }
 
-            // Ensure min duration
+            // Final safety clamp: duration shouldn't exceed available space
+            if (curr.duration > availableSpace + 0.01) {
+                curr.duration = Math.max(0.25, Math.round(availableSpace * 4) / 4);
+            }
+
+            // Ensure minimum duration of a 16th note
             if (curr.duration <= 0) curr.duration = 0.25;
 
             result.push(curr);
         }
     }
-
+    // Secondary sort to ensure output order matches staff and onset
     return result.sort((a, b) => (a.staff - b.staff) || (a.onset - b.onset));
 }
 
 
 export abstract class OnlineInterpolator {
     processBeat(beatTime: number,
-        midiSegmentEvents: RawMidiEvent[]
+        midiSegmentEvents: RawMidiEvent[],
+        cleanupRest?: boolean
     ): StructuredNote[] {
         // Update StructuredNote per beat received (for MIDI events in between)
         return []
@@ -211,7 +225,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             const isOnBeat = event.beatType === 'db' || event.beatType === 'b' || quantizedInBeat === 0;
 
             if (event.type === 'on') {
-                this.handleNoteOn(event, onset, isOnBeat);
+                this.handleNoteOn(event, onset);
             } else if (event.type === 'off') {
                 this.handleNoteOff(event, onset);
             }
@@ -243,7 +257,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
         return [prevBeatTime, currBeatTime];
     }
 
-    private handleNoteOn(event: RawMidiEvent, onset: number, isOnBeat: boolean) {
+    private handleNoteOn(event: RawMidiEvent, onset: number) {
         const id = `${event.timestamp}-${event.pitch}`;
         const note: StructuredNote = {
             id,

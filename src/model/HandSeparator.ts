@@ -5,8 +5,7 @@ export class HandSeparator {
 
     // Learning rate (0.0 to 1.0). 
     // Higher = adapts faster to jumps. Lower = more stable.
-    // 0.1 is a good balance for piano.
-    private readonly alpha: number = 0.1;
+    private readonly alpha: number = 0.3;
 
     // Force a "hard" split point to prevent extreme crossing behavior
     // e.g., anything below C2 is always bass, anything above C6 always treble
