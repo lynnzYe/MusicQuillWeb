@@ -24,12 +24,14 @@ export class ModelRegistry {
             await this.beatTracker.init();
             modelStats.push({ name: 'OnlineMBT', passedTest: true })
         } catch (err) {
+            console.debug("online mbt err", err)
             modelStats.push({ name: 'OnlineMBT', passedTest: false })
             this.loaded = false
         }
 
         this.handSeparator = new HandSeparator();
         modelStats.push({ name: "OnlineHandSeparator", passedTest: true })
+        // console.debug("Hand separator init:", this.handSeparator)
 
         // this.measurePredictor = new MeasureModel();
         // await this.measurePredictor.loadModel();

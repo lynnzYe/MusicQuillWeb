@@ -3,8 +3,8 @@ import * as tf from "@tensorflow/tfjs";
 
 const PIANO_NUM_KEYS = 88;
 const testThres = 0.025;
-const DEFAULT_CKPT_DIR = `/ckpt/default`;
-const BEATSS_CKPT_DIR = `/ckpt/beatss`;
+const DEFAULT_CKPT_DIR = self.location.origin + "/MusicQuill";
+const BEATSS_CKPT_DIR = DEFAULT_CKPT_DIR;
 const SEQ_LEN = 128;
 
 class Module {
@@ -15,16 +15,26 @@ class Module {
   async init(paramsDir) {
     // Load parameters
     this.dispose();
-    //   console.log(
-    //     "Loading weights manifest from",
-    //     `${paramsDir}/tfjs/weights_manifest.json`
-    //   );
-    // console.debug("fetch weights manifest, path:", `weights_manifest.json`);
-    // const BASE = import.meta.env.BASE_URL;
-    const manifest = await fetch(`model/weights_manifest.json`);
+    const manifest = await fetch(`${paramsDir}/model/weights_manifest.json`);
+    // console.debug(
+    //   "Fetch model weights:",
+    //   `${paramsDir}/model/weights_manifest.json`,
+    // );
+    if (!manifest.ok) {
+      throw new Error(
+        `Failed to fetch manifest: ${manifest.status} ${manifest.statusText}`,
+      );
+    }
     const manifestJson = await manifest.json();
-    this._params = await tf.io.loadWeights(manifestJson, "model");
-    //   console.log("Load finished");
+    try {
+      this._params = await tf.io.loadWeights(
+        manifestJson,
+        `${paramsDir}/model`,
+      );
+    } catch (e) {
+      console.error(e);
+    }
+    // console.log("Load finished");
   }
 
   dispose() {
@@ -363,7 +373,7 @@ async function testMidiBeat() {
     );
     //   throw "Memory leak";
   }
-  console.info("Passed decoder test with total err=", totalErr);
+  console.info("OnlineMBT Passed decoder test with total err=", totalErr);
 }
 
 async function testBeatSS() {
@@ -376,7 +386,7 @@ async function testBeatSS() {
 
   // Fetch test case
   // console.debug("fetch beatss test json");
-  const t = await fetch(`test.json`).then((r) => r.json());
+  const t = await fetch(`${BEATSS_CKPT_DIR}/test.json`).then((r) => r.json());
   // Run test
   let totalBeatErr = 0;
   let totalDownBeatErr = 0;
@@ -438,7 +448,7 @@ async function testBeatSS() {
   // console.debug("Remaining tensors:", tf.memory().numTensors);
   // const info = tf.memory();
   // console.debug(info);
-  console.info("Passed decoder test with total err=", totalBeatErr);
+  console.info("OnlineMBT Passed decoder test with total err=", totalBeatErr);
 }
 
 export {

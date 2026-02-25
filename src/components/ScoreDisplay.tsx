@@ -1,5 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 
+/**
+ * ScoreDisplay is a React component which repaints the score to the DOM whenever xml is updated
+ * - It depends on OSMD, requires DOM, and can take 200ms+ for painting large score
+ */
+
 interface ScoreDisplayProps {
   xml: string;
 }

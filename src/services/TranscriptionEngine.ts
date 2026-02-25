@@ -1,4 +1,5 @@
 
+import { deprecate } from 'util';
 import { BEAT_THRES, DOWNBEAT_THRES } from '../model/OnlineMBT';
 import {
   RawMidiEvent,
@@ -10,7 +11,18 @@ import {
 import { convertStructuredNotesToMeasures, NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
 import { ModelRegistry } from './ModelRegistry';
 
+export const emptyMeasure =
+{
+  measures: JSON.parse(JSON.stringify([{
+    number: 1,
+    notes: [],
+    timeSignature: [4, 4],
+    keySignature: 0
+  }]))
+};
 
+
+;
 
 export class TranscriptionEngine {
   private models: ModelRegistry
@@ -66,6 +78,11 @@ export class TranscriptionEngine {
     this.models.disposeAll()
   }
 
+  /**
+   * @deprecated use trackBeat to post message to worker.
+   * @param event 
+   * @returns 
+   */
   trackBeatProb(event: RawMidiEvent) {
     if (event.type === 'on' && this.models.beatTracker) {
       const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
@@ -77,18 +94,39 @@ export class TranscriptionEngine {
     return [retBeatProb, retDownbeatProb]
   }
 
+  trackBeat(event: RawMidiEvent) {
+    if (event.type === 'on' && this.models.beatTracker) {
+      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      this.beatProbs.push(beatProb)
+      this.downbeatProbs.push(downbeatProb)
+    }
+    let retBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
+    let retDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
+    postMessage({
+      type: "beatProbUpdate",
+      beatProb: retBeatProb,
+      downbeatProb: retDownbeatProb,
+      event: event
+    })
+    return [retBeatProb, retDownbeatProb]
+  }
+
   predictHandType(event: RawMidiEvent) {
     return this.models.handSeparator.classify(event.pitch)
   }
 
+
   /**
-   * Main entry point for drawing new MIDI events.
-   * Various update frequency depending on the model type
-   * 
-   * OSMD rendering is computation heavy. You might want to decouple beat tracking from score rendering
-   * 
-   * [Online Midi Beat Tracking]
-   * - Only triggers a callback (updateSheetCB) when a logical 'block' (beat) is finalized.
+   * @deprecated - see transcribeMidi
+   * Main entry point for transcribing new MIDI events. 
+   * - performs a variety of model inferences (per event or/and at a certain Hz)
+   * - updates list of StructuredNote[]
+   * - which is converted to Xml in the end
+   * @param event 
+   * @param updateSheetCB 
+   * @param predBeatProb  case when you want to to beat tracking inference externally, and use that result
+   * @param predDownbeatProb 
+   * @returns 
    */
   drawMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void, predBeatProb?: number, predDownbeatProb?: number) {
     if (!this.models.isAllLoaded) {
@@ -111,14 +149,14 @@ export class TranscriptionEngine {
       // Inference for beat tracking
       let [beatProb, downbeatProb] = [0, 0]
       if (predBeatProb == null || predDownbeatProb == null) {
-        [beatProb, downbeatProb] = this.trackBeatProb(event);
+        console.debug("Running - internal beat tracking");
+        [beatProb, downbeatProb] = this.trackBeat(event);
       } else {
         [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
       }
       // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
       event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
       event.handType = this.predictHandType(event)
-      // console.debug("Beat prob:", beatProb, downbeatProb)
 
       // If we detect a beat (>0.5 prob), we commit the current block of notes
       if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
@@ -140,6 +178,57 @@ export class TranscriptionEngine {
     }
   }
 
+  transcribeMidi(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+    // Post message to worker
+    if (!this.models.isAllLoaded) {
+      console.warn("TranscriptionEngine: models are not all loaded!")
+      return
+    }
+    // Filter out common MIDI noise if necessary (like active sensing)
+    if (event.velocity === undefined) return;
+
+    this.rawEvents.push(event);
+    this.currentBlockMidi.push(event);
+
+    if (event.type === 'on') {
+      this.activeNotes.set(event.pitch, event);
+
+      // Inference for beat tracking
+      let [beatProb, downbeatProb] = [0, 0]
+      if (predBeatProb == null || predDownbeatProb == null) {
+        console.debug("Running internal beat tracking");
+        [beatProb, downbeatProb] = this.trackBeat(event);
+      } else {
+        [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
+      }
+      // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
+      event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
+      // console.debug(this.models.beatTracker, this.models.handSeparator)
+      event.handType = this.predictHandType(event)
+      // console.debug("Beat prob:", beatProb, downbeatProb)
+
+      // If we detect a beat (>0.5 prob), we commit the current block of notes
+      if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
+        // console.debug("Beat predicted:", beatProb, downbeatProb)
+        const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
+        this.currentBlockMidi = [] // Clear pending MIDI
+        // console.debug("new Struct Note list:", newStructNotes)
+        this.measures = convertStructuredNotesToMeasures(newStructNotes) // Replace all measures with updated StructuredNotes
+        // this.processBlock(downbeatProb > DOWNBEAT_THRES);
+        postMessage({
+          type: "scoreUpdate",
+          scoreState: this.getScoreState()
+        })
+      }
+    } else if (event.type == 'off') {
+      // For online transcription, we can ignore 'off' 
+      this.activeNotes.delete(event.pitch);
+    } else if (event.type == 'cc') {
+      // Continuous control event. may use this as hint for downbeat
+    } else {
+      console.warn("received unknown event type:", event)
+    }
+  }
 
   private createEmptyMeasure(num: number): Measure {
     return {

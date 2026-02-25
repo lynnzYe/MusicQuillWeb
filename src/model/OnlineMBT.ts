@@ -6,7 +6,7 @@ import * as tf from "@tensorflow/tfjs";
 export const BEAT_THRES = 0.4;
 export const DOWNBEAT_THRES = 0.5;
 
-
+let mbtTestPromise: Promise<void> | null = null;
 
 class OnlineMBT {
     private dec: any
@@ -25,11 +25,21 @@ class OnlineMBT {
     }
 
     async init() {
-        if (!window._onlineMBTTestRan) {
-            window._onlineMBTTestRan = true;
-            await testBeatSS();
+        if (!mbtTestPromise) {
+            mbtTestPromise = (async () => {
+                // Check globalThis for the flag (Web Worker equivalent of window)
+                if (!(globalThis as any)._onlineMBTTestRan) {
+                    (globalThis as any)._onlineMBTTestRan = true;
+                    await testBeatSS();
+                }
+            })();
         }
+        // if (!window._onlineMBTTestRan) {
+        //     window._onlineMBTTestRan = true;
+        //     await testBeatSS();
+        // }
         this.dec = new MidiBeatSS();
+        await mbtTestPromise
         await this.dec.init();
         // Warm start
         this.track(0, 21, 0);
@@ -99,7 +109,7 @@ class OnlineMBT {
     }
 
     reset() {
-        console.info("Reset online beat tracker")
+        console.debug("Reset online beat tracker")
         if (this.lastHidden !== null) {
             this.lastHidden.dispose();
         }

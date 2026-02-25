@@ -20,7 +20,10 @@ import {
   ModelStatus,
 } from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
-import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
+import {
+  emptyMeasure,
+  TranscriptionEngine,
+} from "./src/services/TranscriptionEngine";
 import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
@@ -42,10 +45,73 @@ const App: React.FC = () => {
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
   const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
   const [playBeat, setPlayBeat] = useState<boolean>(false);
+  const worker = useRef<Worker>();
+
   const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
+
+  const updateSheetCB = useCallback((state: ScoreState) => {
+    const generatedXml = convertScoreToMusicXML(state);
+    setXml(generatedXml);
+  }, []);
+
+  const drawMidiToScore = useCallback(
+    (event: RawMidiEvent, beatProb?: number, downbeatProb?: number) => {
+      if (!isRecordingRef.current) return;
+      worker.current?.postMessage({
+        type: "transcribeMidi",
+        event: event,
+        beatProb: beatProb,
+        downbeatProb: downbeatProb,
+      });
+    },
+    [updateSheetCB],
+  );
+
+  useEffect(() => {
+    worker.current = new Worker(
+      new URL("./src/services/transcription.worker.ts", import.meta.url),
+      { type: "module" },
+    );
+
+    return () => worker.current?.terminate();
+  }, []);
+
+  const playBeatRef = useRef(playBeat);
+  useEffect(() => {
+    playBeatRef.current = playBeat;
+  }, [playBeat]);
+
+  useEffect(() => {
+    worker.current.onmessage = (e) => {
+      if (e.data.type === "scoreUpdate") {
+        const generatedXml = convertScoreToMusicXML(e.data.scoreState);
+        setXml(generatedXml);
+      } else if (e.data.type === "beatProbUpdate") {
+        const beatProb = e.data.beatProb;
+        const downbeatProb = e.data.downbeatProb;
+        const event = e.data.event;
+        setCurrBeatProb(beatProb);
+        setCurrDownbeatProb(downbeatProb);
+        // If beat exceeds threshold, play metronome click
+        if (
+          playBeatRef.current &&
+          (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
+        ) {
+          clickBeat(downbeatProb > DOWNBEAT_THRES);
+        }
+        // defer transcription logic so it doesn't block the next MIDI event
+        setTimeout(() => {
+          drawMidiToScore(event, beatProb, downbeatProb);
+        }, 0);
+      } else if (e.data.type === "initDone") {
+        const modelStats = e.data.status;
+        setModelStatus(modelStats);
+      }
+    };
+  }, [drawMidiToScore]);
 
   /*******************************
    * Initialize once:
@@ -102,20 +168,19 @@ const App: React.FC = () => {
 
     // Initialize TranscriptionEngine (and relevant models)
     const initTranscriptionEngine = async () => {
-      const modelRegistry = new ModelRegistry();
-      engineRef.current = new TranscriptionEngine(modelRegistry);
-      const modelStats = await engineRef.current.init();
-      setModelStatus(modelStats);
+      worker.current?.postMessage({ type: "init" });
     };
     initTranscriptionEngine();
 
     // Also set a default empty 4/4 score
-    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
+    setXml(convertScoreToMusicXML(emptyMeasure));
 
     return () => {
       isMounted = false;
       midiManager.offMessage(callback);
-      engineRef.current?.dispose();
+      worker.current?.postMessage({
+        type: "dispose",
+      });
     };
   }, []);
 
@@ -126,8 +191,10 @@ const App: React.FC = () => {
 
     if (!isRecording) {
       // Start - clear previous transcription
-      engineRef.current.reset();
-      setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
+      worker.current?.postMessage({
+        type: "reset",
+      });
+      setXml(convertScoreToMusicXML(emptyMeasure));
     }
     setIsRecording(!isRecording);
   };
@@ -138,7 +205,6 @@ const App: React.FC = () => {
    * - MidiHandler
    * - SoundFont player
    **************************/
-  const engineRef = useRef(TranscriptionEngine);
   const {
     playNote,
     stopNote,
@@ -149,23 +215,14 @@ const App: React.FC = () => {
   } = useSoundFont("acoustic_grand_piano");
 
   // For each MIDI note on/off, call drawMidiToScore and ask Transcription Engine to generate musicxml
-  const updateSheetCB = useCallback((state: ScoreState) => {
-    const generatedXml = convertScoreToMusicXML(state);
-    setXml(generatedXml);
-  }, []);
-
-  const drawMidiToScore = useCallback(
-    (event: RawMidiEvent) => {
-      if (!isRecordingRef.current) return;
-      engineRef.current.drawMidiEvent(event, updateSheetCB);
-    },
-    [updateSheetCB],
-  );
 
   const trackBeatProb = useCallback((event: RawMidiEvent) => {
     if (!isRecordingRef.current) return [0, 0];
-    return engineRef.current.trackBeatProb(event);
-  });
+    worker.current?.postMessage({
+      type: "trackBeat",
+      event: event,
+    });
+  }, []);
 
   // MIDI logic - sends to local soundfont or external synthesizer
   const sendNoteOn = useCallback(
@@ -222,24 +279,11 @@ const App: React.FC = () => {
       sendNoteOn(inputPitch, velocity);
 
       // 2. Then, track beat probability
-      const [beatProb, downbeatProb] = trackBeatProb(event);
+      trackBeatProb(event);
 
-      // Metronome click
-      if (
-        playBeat &&
-        (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
-      ) {
-        clickBeat(downbeatProb > DOWNBEAT_THRES);
-      }
-      setCurrBeatProb(beatProb);
-      setCurrDownbeatProb(downbeatProb);
-
-      // 3. Finally, defer transcription logic so it doesn't block the next MIDI event
-      setTimeout(() => {
-        drawMidiToScore(event);
-      }, 0);
+      // 3. Worker should receive message and process accordingly
     },
-    [sendNoteOn, drawMidiToScore, playBeat],
+    [sendNoteOn],
   );
 
   const noteOff = useCallback(
@@ -296,8 +340,12 @@ const App: React.FC = () => {
 
   // Auxiliary functions
   const clearScore = () => {
-    engineRef.current.reset();
-    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
+    worker.current?.postMessage({
+      type: "reset",
+    });
+    setXml(convertScoreToMusicXML(emptyMeasure));
+    setCurrBeatProb(0);
+    setCurrDownbeatProb(0);
   };
 
   const exportXml = () => {

@@ -30,7 +30,7 @@ export class HandSeparator {
             if (this.leftCentroid > this.rightCentroid) {
                 this.leftCentroid = this.rightCentroid - 1;
             }
-            console.debug("handS: left update, centroid:", this.leftCentroid)
+            // console.debug("handS: left update, centroid:", this.leftCentroid)
             return "bass";
         } else {
             // Update Right Centroid
@@ -40,7 +40,7 @@ export class HandSeparator {
             if (this.rightCentroid < this.leftCentroid) {
                 this.rightCentroid = this.leftCentroid + 1;
             }
-            console.debug("handS: right update, centroid:", this.leftCentroid)
+            // console.debug("handS: right update, centroid:", this.leftCentroid)
             return "treble";
         }
     }
