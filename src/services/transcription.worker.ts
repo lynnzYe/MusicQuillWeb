@@ -17,7 +17,18 @@ const engine = new TranscriptionEngine(models); // Singleton TranscriptionEngine
  * - returns predicted beat/downbeat probability for input MIDI event (stateful)
  **************************/
 
-self.onmessage = async (e) => {
+let processingQueue = Promise.resolve();
+
+self.onmessage = (e) => {
+    // Sequential 
+    processingQueue = processingQueue.then(async () => {
+        await handleMessage(e);
+    }).catch(err => {
+        console.error("Worker Error:", err);
+    });
+};
+
+async function handleMessage(e) {
     // console.debug("received message:", e.data)
     if (e.data.type === "init") {
         // run model test

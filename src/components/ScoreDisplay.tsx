@@ -160,7 +160,7 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
             className={`w-2 h-2 rounded-full ${error ? "bg-red-500" : "bg-emerald-500 animate-pulse"}`}
           />
           <h2 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-            Studio-Grade Layout
+            Score Viewport
           </h2>
         </div>
         <div className="flex gap-4">

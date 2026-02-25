@@ -47,6 +47,9 @@ const App: React.FC = () => {
   const [playBeat, setPlayBeat] = useState<boolean>(false);
   const worker = useRef<Worker>();
 
+  // Debug variables
+  const lastTimestamp = useRef(0);
+
   const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -93,6 +96,12 @@ const App: React.FC = () => {
         const beatProb = e.data.beatProb;
         const downbeatProb = e.data.downbeatProb;
         const event = e.data.event;
+        
+        if (event.timestamp < lastTimestamp.current) {
+          console.warn("worker received async MIDI event");
+        }
+        lastTimestamp.current = event.timestamp;
+
         setCurrBeatProb(beatProb);
         setCurrDownbeatProb(downbeatProb);
         // If beat exceeds threshold, play metronome click
