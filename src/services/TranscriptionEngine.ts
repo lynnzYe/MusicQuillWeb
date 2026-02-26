@@ -71,11 +71,8 @@ export class TranscriptionEngine {
     this.onlineInterpolator.reset()
   }
 
-  dispose() {
-    /**
-     * Remember to dispose!
-     */
-    this.models.disposeAll()
+  async dispose() {
+    await this.models.disposeAll()
   }
 
   /**
@@ -83,9 +80,9 @@ export class TranscriptionEngine {
    * @param event 
    * @returns 
    */
-  trackBeatProb(event: RawMidiEvent) {
+  async trackBeatProb(event: RawMidiEvent) {
     if (event.type === 'on' && this.models.beatTracker) {
-      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      const [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
       this.beatProbs.push(beatProb)
       this.downbeatProbs.push(downbeatProb)
     }
@@ -94,9 +91,9 @@ export class TranscriptionEngine {
     return [retBeatProb, retDownbeatProb]
   }
 
-  trackBeat(event: RawMidiEvent) {
+  async trackBeat(event: RawMidiEvent) {
     if (event.type === 'on' && this.models.beatTracker) {
-      const [beatProb, downbeatProb] = this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      const [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
       this.beatProbs.push(beatProb)
       this.downbeatProbs.push(downbeatProb)
     }
@@ -118,17 +115,8 @@ export class TranscriptionEngine {
 
   /**
    * @deprecated - see transcribeMidi
-   * Main entry point for transcribing new MIDI events. 
-   * - performs a variety of model inferences (per event or/and at a certain Hz)
-   * - updates list of StructuredNote[]
-   * - which is converted to Xml in the end
-   * @param event 
-   * @param updateSheetCB 
-   * @param predBeatProb  case when you want to to beat tracking inference externally, and use that result
-   * @param predDownbeatProb 
-   * @returns 
    */
-  drawMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void, predBeatProb?: number, predDownbeatProb?: number) {
+  async drawMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void, predBeatProb?: number, predDownbeatProb?: number) {
     if (!this.models.isAllLoaded) {
       console.warn("TranscriptionEngine: models are not all loaded!")
       return
@@ -150,7 +138,7 @@ export class TranscriptionEngine {
       let [beatProb, downbeatProb] = [0, 0]
       if (predBeatProb == null || predDownbeatProb == null) {
         console.debug("Running - internal beat tracking");
-        [beatProb, downbeatProb] = this.trackBeat(event);
+        [beatProb, downbeatProb] = await this.trackBeat(event);
       } else {
         [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
       }
@@ -178,7 +166,17 @@ export class TranscriptionEngine {
     }
   }
 
-  transcribeMidi(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+  /**
+   * Main entry point for transcribing new MIDI events. 
+   * - performs a variety of model inferences (per event or/and at a certain Hz)
+   * - updates list of StructuredNote[]
+   * - converted to Xml later
+   * @param event 
+   * @param predBeatProb     when you want to perform beat tracking separately (e.g. for visualization)
+   * @param predDownbeatProb and pass the inference result (avoid calling twice)
+   * @returns 
+   */
+  async transcribeMidi(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
     // Post message to worker
     if (!this.models.isAllLoaded) {
       console.warn("TranscriptionEngine: models are not all loaded!")
@@ -197,7 +195,7 @@ export class TranscriptionEngine {
       let [beatProb, downbeatProb] = [0, 0]
       if (predBeatProb == null || predDownbeatProb == null) {
         console.debug("Running internal beat tracking");
-        [beatProb, downbeatProb] = this.trackBeat(event);
+        [beatProb, downbeatProb] = await this.trackBeat(event);
       } else {
         [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
       }

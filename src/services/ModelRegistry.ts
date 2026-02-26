@@ -45,8 +45,8 @@ export class ModelRegistry {
         // Do this for all other models
     }
 
-    disposeAll() {
-        this.beatTracker?.dispose()
+    async disposeAll() {
+        await this.beatTracker?.dispose()
         // Do this for all other models
     }
 

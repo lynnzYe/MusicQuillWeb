@@ -41,7 +41,7 @@ async function handleMessage(e) {
     else if (e.data.type === "transcribeMidi") {
         // run TranscriptionEngine to process current event
         // trigger `scoreUpdate` when applicable
-        engine.transcribeMidi(e.data.event, e.data.beatProb, e.data.downbeatProb);
+        await engine.transcribeMidi(e.data.event, e.data.beatProb, e.data.downbeatProb);
     }
 
     else if (e.data.type === "reset") {
@@ -52,11 +52,11 @@ async function handleMessage(e) {
     else if (e.data.type === 'trackBeat') {
         // obtain beat probabilities for current input MIDI event
         // trigger `beatProbUpdate` post
-        engine.trackBeat(e.data.event)
+        await engine.trackBeat(e.data.event)
     }
 
     else if (e.data.type === 'dispose') {
-        engine.dispose()
+        await engine.dispose()
     }
     // if (type === 'getScoreState') {
     //     // obtain current score state from TranscriptionEngine

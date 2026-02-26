@@ -9,6 +9,9 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 3231,
       host: '0.0.0.0',
+      fs: {
+        allow: ['..'] // Allow serving files from one level up to the project root
+      }
     },
     plugins: [react()],
     resolve: {
@@ -16,6 +19,9 @@ export default defineConfig(({ mode }) => {
         '@': path.resolve(__dirname, '.'),
       },
       dedupe: ["@tensorflow/tfjs"]
+    },
+    optimizeDeps: {
+      exclude: ['onnxruntime-web']
     }
   };
 });

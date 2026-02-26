@@ -96,7 +96,8 @@ const App: React.FC = () => {
         const beatProb = e.data.beatProb;
         const downbeatProb = e.data.downbeatProb;
         const event = e.data.event;
-        
+
+        // Check for asynchronous MIDI evnets
         if (event.timestamp < lastTimestamp.current) {
           console.warn("worker received async MIDI event");
         }

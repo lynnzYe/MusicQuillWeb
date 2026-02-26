@@ -1,20 +1,22 @@
 import { PIANO_NUM_KEYS } from "../types/music";
-import { MidiBeatSS, testBeatSS } from "./lstm";
+// import { MidiBeatSS, testBeatSS } from "./lstm";
+import { BeatSSModel, LSTMHiddenState, testBeatSS } from "./lstmOnnx";
 
-import * as tf from "@tensorflow/tfjs";
+// import * as tf from "@tensorflow/tfjs";
 
 export const BEAT_THRES = 0.4;
 export const DOWNBEAT_THRES = 0.5;
+const sigmoid = (x) => 1 / (1 + Math.exp(-x));
 
 let mbtTestPromise: Promise<void> | null = null;
 
 class OnlineMBT {
-    private dec: any
+    private dec: BeatSSModel
 
     private lastTime: number | null
     private lastBeatPred: number
     private lastDownbeatPred: number
-    private lastHidden: any
+    private lastHidden: LSTMHiddenState
 
     constructor() {
         // Performance state
@@ -38,7 +40,7 @@ class OnlineMBT {
         //     window._onlineMBTTestRan = true;
         //     await testBeatSS();
         // }
-        this.dec = new MidiBeatSS();
+        this.dec = new BeatSSModel();
         await mbtTestPromise
         await this.dec.init();
         // Warm start
@@ -54,7 +56,7 @@ class OnlineMBT {
      * @param dbHint 
      * @returns 
      */
-    track(time: number, pitch: number, velocity: number, dbHint: boolean = false) {
+    async track(time: number, pitch: number, velocity: number, dbHint: boolean = false) {
         // Check inputs
         velocity = velocity === undefined ? 64 : velocity;
         let deltaTime = this.lastTime === null ? 0 : time - this.lastTime;
@@ -70,46 +72,33 @@ class OnlineMBT {
 
         const log1pDeltaTime = Math.log1p(deltaTime);
         // Run model
-        const prevHidden = this.lastHidden;
         if (dbHint) {
             console.info("Online *** db hinted ***");
             this.lastBeatPred = 1;
             this.lastDownbeatPred = 1;
         }
-        const [beatProb, downbeatProb, hidden] = tf.tidy(() => {
-            // Pitch within 88 classes
-            let feat = tf.tensor(
-                [
-                    [
-                        pitch - 21,
-                        log1pDeltaTime,
-                        velocity,
-                        this.lastBeatPred,
-                        this.lastDownbeatPred,
-                    ],
-                ],
-                [1, 5],
-                "float32",
-            );
-            const [blgt, dblgt, hi] = this.dec.forward(feat, prevHidden);
-            const beatProbTensor = tf.sigmoid(blgt);
-            const downbeatProbTensor = tf.sigmoid(dblgt);
-            const beatProb = beatProbTensor.dataSync()[0];
-            const downbeatProb = downbeatProbTensor.dataSync()[0];
-            return [beatProb, downbeatProb, hi];
-        });
+        const [outputs, nextState] = await this.dec.forward(
+            pitch - 21, // pitch
+            log1pDeltaTime, // dt
+            velocity, // velocity
+            [this.lastBeatPred, this.lastDownbeatPred], // label
+            this.lastHidden, // prev state
+        );
+        // Forward handles lastHidden dispose issue
 
         // Update state
-        if (prevHidden !== null) prevHidden.dispose();
         this.lastTime = time;
-        this.lastHidden = hidden;
+        this.lastHidden = nextState;
+
+        const beatProb = sigmoid(outputs.beat)
+        const downbeatProb = sigmoid(outputs.downbeat)
         this.lastBeatPred = Number(beatProb > BEAT_THRES);
         this.lastDownbeatPred = Number(downbeatProb > DOWNBEAT_THRES);
         return [beatProb, downbeatProb];
     }
 
     reset() {
-        console.debug("Reset online beat tracker")
+        console.debug("Reset OnlineMBT")
         if (this.lastHidden !== null) {
             this.lastHidden.dispose();
         }
@@ -119,11 +108,11 @@ class OnlineMBT {
         this.lastDownbeatPred = 0;
     }
 
-    dispose() {
+    async dispose() {
         if (this.lastHidden !== null) {
             this.lastHidden.dispose();
         }
-        this.dec?.dispose();
+        await this.dec?.dispose();
     }
 }
 
