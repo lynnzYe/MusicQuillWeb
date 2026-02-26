@@ -77,8 +77,6 @@ export class TranscriptionEngine {
 
   /**
    * @deprecated use trackBeat to post message to worker.
-   * @param event 
-   * @returns 
    */
   async trackBeatProb(event: RawMidiEvent) {
     if (event.type === 'on' && this.models.beatTracker) {
@@ -91,6 +89,11 @@ export class TranscriptionEngine {
     return [retBeatProb, retDownbeatProb]
   }
 
+  /**
+   * Track beat and downbeat probability for current input event (stateful)
+   * @param event timestamp excpected in miliseconds
+   * @returns 
+   */
   async trackBeat(event: RawMidiEvent) {
     if (event.type === 'on' && this.models.beatTracker) {
       const [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
@@ -194,7 +197,7 @@ export class TranscriptionEngine {
       // Inference for beat tracking
       let [beatProb, downbeatProb] = [0, 0]
       if (predBeatProb == null || predDownbeatProb == null) {
-        console.debug("Running internal beat tracking");
+        console.info("Running internal beat tracking");
         [beatProb, downbeatProb] = await this.trackBeat(event);
       } else {
         [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]

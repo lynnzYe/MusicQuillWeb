@@ -26,7 +26,11 @@ import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
 import { ModelRegistry } from "./src/services/ModelRegistry";
-import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
+import {
+  BEAT_THRES,
+  DOWNBEAT_THRES,
+  WAIT_TO_DOWNBEAT,
+} from "./src/model/OnlineMBT";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
@@ -90,14 +94,25 @@ const App: React.FC = () => {
         const generatedXml = convertScoreToMusicXML(e.data.scoreState);
         setXml(generatedXml);
       } else if (e.data.type === "beatProbUpdate") {
-        const beatProb = e.data.beatProb;
-        const downbeatProb = e.data.downbeatProb;
+        let beatProb = e.data.beatProb;
+        let downbeatProb = e.data.downbeatProb;
         const event = e.data.event;
 
         // Check for asynchronous MIDI evnets
         if (event.timestamp < lastTimestamp.current) {
           console.warn("worker received async MIDI event");
         }
+        // Heuristic: set to downbeat if exceeds k seconds
+        if (event.timestamp - lastTimestamp.current > 1000 * WAIT_TO_DOWNBEAT) {
+          console.info(
+            "Assuming downbeat as waited more than",
+            WAIT_TO_DOWNBEAT,
+            "seconds",
+          );
+          beatProb = 1;
+          downbeatProb = 1;
+        }
+
         lastTimestamp.current = event.timestamp;
 
         setCurrBeatProb(beatProb);

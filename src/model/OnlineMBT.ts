@@ -6,6 +6,9 @@ import { BeatSSModel, LSTMHiddenState, testBeatSS } from "./lstmOnnx";
 
 export const BEAT_THRES = 0.4;
 export const DOWNBEAT_THRES = 0.5;
+
+export const WAIT_TO_DOWNBEAT = 4;
+
 const sigmoid = (x) => 1 / (1 + Math.exp(-x));
 
 let mbtTestPromise: Promise<void> | null = null;
