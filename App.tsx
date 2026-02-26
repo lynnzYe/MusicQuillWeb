@@ -30,6 +30,7 @@ import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
 import { ModelRegistry } from "./src/services/ModelRegistry";
 import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
+import "./App.css";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
