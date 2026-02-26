@@ -43,10 +43,12 @@ const App: React.FC = () => {
   const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
-  const [currBeatProb, setCurrBeatProb] = useState<number>(0);
-  const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
   const [playBeat, setPlayBeat] = useState<boolean>(true);
   const worker = useRef<Worker>();
+
+  const [currBeatProb, setCurrBeatProb] = useState<number>(0);
+  const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
+  const downbeatHintRef = useRef(false);
 
   // Debug variables
   const lastTimestamp = useRef(0);
@@ -243,7 +245,22 @@ const App: React.FC = () => {
     worker.current?.postMessage({
       type: "trackBeat",
       event: event,
+      hint: downbeatHintRef.current, // True means override. False means fallback to prev predicted labels.
     });
+    if (downbeatHintRef.current) {
+      downbeatHintRef.current = false;
+    }
+  }, []);
+
+  /**
+   * Affects next noteOn call (or next trackBeat call), once
+   */
+  const hintDownbeat = useCallback(() => {
+    if (!isRecordingRef.current) return;
+    downbeatHintRef.current = true;
+    if (playBeatRef.current) {
+      clickBeat(true);
+    }
   }, []);
 
   // MIDI logic - sends to local soundfont or external synthesizer
@@ -328,13 +345,13 @@ const App: React.FC = () => {
     (controllerNumber: number, value: number) => {
       const now = performance.now();
       sendController(controllerNumber, value);
-
-      drawMidiToScore({
-        controller: controllerNumber,
-        value,
-        timestamp: now,
-        type: "cc",
-      });
+      hintDownbeat();
+      // drawMidiToScore({
+      //   controller: controllerNumber,
+      //   value,
+      //   timestamp: now,
+      //   type: "cc",
+      // });
     },
     [sendController, drawMidiToScore],
   );

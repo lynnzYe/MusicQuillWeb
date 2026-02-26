@@ -52,12 +52,13 @@ async function handleMessage(e) {
     else if (e.data.type === 'trackBeat') {
         // obtain beat probabilities for current input MIDI event
         // trigger `beatProbUpdate` post
-        await engine.trackBeat(e.data.event)
+        await engine.trackBeat(e.data.event, e.data.hint)
     }
 
     else if (e.data.type === 'dispose') {
         await engine.dispose()
     }
+
     // if (type === 'getScoreState') {
     //     // obtain current score state from TranscriptionEngine
     //     const scoreState = engine.getScoreState()

@@ -92,11 +92,16 @@ export class TranscriptionEngine {
   /**
    * Track beat and downbeat probability for current input event (stateful)
    * @param event timestamp excpected in miliseconds
+   * @param hint  if true, override beat/downbeat pred with 1, else fallback to prev predicted label
    * @returns 
    */
-  async trackBeat(event: RawMidiEvent) {
+  async trackBeat(event: RawMidiEvent, hint?: boolean) {
     if (event.type === 'on' && this.models.beatTracker) {
-      const [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      let [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+      if (hint) {
+        beatProb = 1
+        downbeatProb = 1
+      }
       this.beatProbs.push(beatProb)
       this.downbeatProbs.push(downbeatProb)
     }
