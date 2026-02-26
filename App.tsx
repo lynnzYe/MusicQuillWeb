@@ -20,17 +20,13 @@ import {
   ModelStatus,
 } from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
-import {
-  emptyMeasure,
-  TranscriptionEngine,
-} from "./src/services/TranscriptionEngine";
+import { emptyMeasure } from "./src/services/TranscriptionEngine";
 import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
 import { ModelRegistry } from "./src/services/ModelRegistry";
 import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
-import "./App.css";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
@@ -45,7 +41,7 @@ const App: React.FC = () => {
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
   const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
-  const [playBeat, setPlayBeat] = useState<boolean>(false);
+  const [playBeat, setPlayBeat] = useState<boolean>(true);
   const worker = useRef<Worker>();
 
   // Debug variables
