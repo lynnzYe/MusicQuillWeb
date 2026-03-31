@@ -42,10 +42,6 @@ export interface ScoreState {
   measures: Measure[];
 }
 
-export enum TranscriptionMode {
-  ONLINE = 'ONLINE',
-  OFFLINE = 'OFFLINE'
-}
 
 export interface ModelStatus {
   name: string;

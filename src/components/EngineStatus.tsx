@@ -23,21 +23,31 @@ const EngineStatus: React.FC<EngineStatusProps> = ({
           Inference Status
         </h3>
         <div className="space-y-2">
-          {models.map((m, i) => (
-            <div
-              key={i}
-              className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0"
-            >
-              <span className="text-[11px] font-medium text-slate-600">
-                {m.name}
+          {models.length === 0 ? (
+            // This shows while loadAll() is still fetching/initializing the dictionary
+            <div className="flex items-center gap-2 py-2 opacity-50">
+              <Loader2 size={12} className="animate-spin text-slate-400" />
+              <span className="text-[11px] italic text-slate-500">
+                Discovering inference engines...
               </span>
-              {m.passedTest === true ? (
-                <CheckCircle2 size={12} className="text-emerald-500" />
-              ) : (
-                <AlertCircle size={12} className="text-rose-500" />
-              )}
             </div>
-          ))}
+          ) : (
+            models.map((m, i) => (
+              <div
+                key={i}
+                className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0"
+              >
+                <span className="text-[11px] font-medium text-slate-600">
+                  {m.name}
+                </span>
+                {m.passedTest === true ? (
+                  <CheckCircle2 size={12} className="text-emerald-500" />
+                ) : (
+                  <Loader2 size={12} className="text-amber-500 animate-spin" />
+                )}
+              </div>
+            ))
+          )}
         </div>
       </div>
 

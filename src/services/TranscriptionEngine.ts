@@ -145,7 +145,7 @@ export class TranscriptionEngine {
       // Inference for beat tracking
       let [beatProb, downbeatProb] = [0, 0]
       if (predBeatProb == null || predDownbeatProb == null) {
-        console.debug("Running - internal beat tracking");
+        console.debug("Running - internal beat tracking. You may want to avoid this as some heuristic post processing done out outside");
         [beatProb, downbeatProb] = await this.trackBeat(event);
       } else {
         [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]

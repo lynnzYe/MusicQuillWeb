@@ -1,10 +1,12 @@
 import { HandSeparator } from "../model/HandSeparator";
 import OnlineMBT from "../model/OnlineMBT";
 import { ModelStatus } from "../types/types";
+import OfflineMBT from '../model/OfflineMBT'
 
 
 export class ModelRegistry {
     beatTracker?: OnlineMBT;
+    bpTracker?: OfflineMBT
     handSeparator?: HandSeparator;
 
     // measurePredictor: MeasureModel;
@@ -19,6 +21,9 @@ export class ModelRegistry {
 
         this.loaded = true
         let modelStats: ModelStatus[] = []
+        /****************************
+         * Init Online Beat Tracker
+         ****************************/
         this.beatTracker = new OnlineMBT();
         try {
             await this.beatTracker.init();
@@ -33,8 +38,18 @@ export class ModelRegistry {
         modelStats.push({ name: "OnlineHandSeparator", passedTest: true })
         // console.debug("Hand separator init:", this.handSeparator)
 
-        // this.measurePredictor = new MeasureModel();
-        // await this.measurePredictor.loadModel();
+        /****************************
+         * Init Offline Beat Tracker
+         ****************************/
+        this.bpTracker = new OfflineMBT();
+        try {
+            await this.bpTracker.init();
+            modelStats.push({ name: 'OfflineMBT', passedTest: true })
+        } catch (err) {
+            console.debug("offline mbt err", err)
+            modelStats.push({ name: 'OfflineMBT', passedTest: false })
+            this.loaded = false
+        }
 
         return modelStats
     }

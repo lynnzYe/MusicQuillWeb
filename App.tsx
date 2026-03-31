@@ -345,7 +345,9 @@ const App: React.FC = () => {
     (controllerNumber: number, value: number) => {
       const now = performance.now();
       sendController(controllerNumber, value);
-      hintDownbeat();
+      if (value >= 64) {
+        hintDownbeat();
+      }
       // drawMidiToScore({
       //   controller: controllerNumber,
       //   value,
@@ -509,6 +511,13 @@ const App: React.FC = () => {
             </div>
           </section>
 
+          <EngineStatus
+            models={modelStatus}
+            beatProb={currBeatProb}
+            downbeatProb={currDownbeatProb}
+            isRecording={isRecording}
+          />
+
           <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">
             <div className="flex items-center gap-2 mb-4">
               <Activity size={16} className="text-slate-400" />
@@ -532,12 +541,12 @@ const App: React.FC = () => {
                 {playBeat ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 {playBeat ? "Mute Beat" : "Play Beat"}
               </button>
-              <button
+              {/* <button
                 onClick={debugBeat}
                 className="w-full py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-slate-100 transition-colors"
               >
                 Debug beat volume
-              </button>
+              </button> */}
               <button
                 onClick={exportXml}
                 className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-indigo-100 transition-colors"
@@ -547,13 +556,6 @@ const App: React.FC = () => {
               </button>
             </div>
           </section>
-
-          <EngineStatus
-            models={modelStatus}
-            beatProb={currBeatProb}
-            downbeatProb={currDownbeatProb}
-            isRecording={isRecording}
-          />
         </aside>
 
         {/* Score Display Area */}
