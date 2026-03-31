@@ -126,8 +126,8 @@ export default class OfflineMBT {
     }
 
     private async testModel() {
-        // const t = await fetch(`${CKPT_DIR}/test_offline.json`).then((r) => r.json());
-        const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
+        const t = await fetch(`${CKPT_DIR}/test_offline.json`).then((r) => r.json());
+        // const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
         console.debug('Starting Offline MBT Test...', t);
 
         let totalError = 0;

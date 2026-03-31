@@ -7,8 +7,9 @@ export interface RawMidiEvent {
   velocity: Velocity;
   timestamp: number;
   type: 'on' | 'off' | 'cc';
-  beatType?: 'b' | 'db' | 'n' // Beat, downbeat, normal
-  handType?: 'treble' | 'bass'
+  beatType?: 'b' | 'db' | 'n'; // Beat, downbeat, normal
+  handType?: 'treble' | 'bass';
+  // not handling channel yet to simplify the logic a bit
 }
 
 // Added to resolve import error in App.tsx

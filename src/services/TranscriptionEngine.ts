@@ -8,7 +8,9 @@ import {
   ScoreState,
   ModelStatus
 } from '../types/types';
-import { convertStructuredNotesToMeasures, NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
+import { MAX_QUARTER_MEASURE } from '../types/music'
+
+import { NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
 import { ModelRegistry } from './ModelRegistry';
 
 export const emptyMeasure =
@@ -20,9 +22,6 @@ export const emptyMeasure =
     keySignature: 0
   }]))
 };
-
-
-;
 
 export class TranscriptionEngine {
   private models: ModelRegistry // All ML models stored in this variable
@@ -42,13 +41,17 @@ export class TranscriptionEngine {
    * This is automatically generated from structuredNotes, 
    * as a sequence measures ready to be converted to xml
    */
-  private _measures: Measure[] = []; // 
+  private _measures: Measure[] = [this.createEmptyMeasure(1)]; // 
 
   /***********************************************************************************
    * Post-processing methods
    * - Beat / beat phase prediction results alone isn't suffice for score conversion
    * - For online mbt, we need to handle FN, build beat grid, quantize pos
-   * - For offline mbt, we need to denoise results (e.g. no 4* tempo, occasional FN)
+   * - For offline mbt, we need to denoise results
+   *   - merge curr pred result with previous refinements
+   *   - user guidance anchoring (offline mbt may predicted phase-shifted score)
+   *   - handle occasional FN (still event-based, so may produce 0 1 ..| 0 1 2 for 4/4 measure . )
+   *   - handle noise: sometimes 0 1 0 does not make sense, check performance time to filter impossible speed changes
    ***********************************************************************************/
   private onlineInterpolator: OnlineInterpolator
 
@@ -91,6 +94,7 @@ export class TranscriptionEngine {
     this.beatProbs = []
     this.downbeatProbs = []
     this.activeNotes.clear();
+    this.structuredNotes = [];
     this._measures = [this.createEmptyMeasure(1)];
     this.currentBlockMidi = [];
     // Add model (hidden state) reset here
@@ -129,6 +133,19 @@ export class TranscriptionEngine {
     return [retBeatProb, retDownbeatProb]
   }
 
+  /**
+   * Offline beat phase tracking.
+   * @param midiBlock 
+   */
+  async trackBeatPhase(noteSeq: RawMidiEvent[]) {
+    // 1. Tokenize midi events in this sequence
+
+    // 2. Run offline encoder decoder inference
+
+    // 3. Return beat phase label for each MIDI event
+
+  }
+
   predictHandType(event: RawMidiEvent) {
     return this.models.handSeparator.classify(event.pitch)
   }
@@ -153,37 +170,13 @@ export class TranscriptionEngine {
     if (event.velocity === undefined) return;
 
     this.rawEvents.push(event);
-    this.currentBlockMidi.push(event);
+    this.currentBlockMidi.push(event); // Stateful
 
     if (event.type === 'on') {
       this.activeNotes.set(event.pitch, event);
-
-      // Inference for beat tracking
-      let [beatProb, downbeatProb] = [0, 0]
-      if (predBeatProb == null || predDownbeatProb == null) {
-        console.info("Running internal beat tracking");
-        [beatProb, downbeatProb] = await this.trackBeat(event);
-      } else {
-        [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
-      }
-      // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
-      event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
-      // console.debug(this.models.beatTracker, this.models.handSeparator)
-      event.handType = this.predictHandType(event)
-      // console.debug("Beat prob:", beatProb, downbeatProb)
-
-      // If we detect a beat (>0.5 prob), we commit the current block of notes
-      if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
-        // console.debug("Beat predicted:", beatProb, downbeatProb)
-        const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
-        this.currentBlockMidi = [] // Clear pending MIDI
-        // console.debug("new Struct Note list:", newStructNotes)
-        this._measures = convertStructuredNotesToMeasures(newStructNotes) // Replace all measures with updated StructuredNotes
-        // this.processBlock(downbeatProb > DOWNBEAT_THRES);
-        postMessage({
-          type: "scoreUpdate",
-          scoreState: this.getScoreState()
-        })
+      const processed = await this.onlineTranscription(event, predBeatProb, predDownbeatProb)
+      if (processed) {
+        this.currentBlockMidi = []
       }
     } else if (event.type == 'off') {
       // For online transcription, we can ignore 'off' 
@@ -193,6 +186,54 @@ export class TranscriptionEngine {
     } else {
       console.warn("received unknown event type:", event)
     }
+  }
+
+
+  /**
+   * Online MBT for online transcription.
+   * @param event 
+   * @param predBeatProb 
+   * @param predDownbeatProb 
+   */
+  async onlineTranscription(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+    // Inference for beat tracking
+    let [beatProb, downbeatProb] = [0, 0]
+    if (predBeatProb == null || predDownbeatProb == null) {
+      console.info("Running internal beat tracking");
+      [beatProb, downbeatProb] = await this.trackBeat(event);
+    } else {
+      [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
+    }
+    // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
+    event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
+    // console.debug(this.models.beatTracker, this.models.handSeparator)
+    event.handType = this.predictHandType(event)
+    // console.debug("Beat prob:", beatProb, downbeatProb)
+
+    // If we detect a beat (>0.5 prob), we commit the current block of notes
+    if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
+      // console.debug("Beat predicted:", beatProb, downbeatProb)
+      const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
+
+      console.debug("add new Struct Note list:", newStructNotes)
+      this.structuredNotes.push(...newStructNotes)
+
+      // this.processBlock(downbeatProb > DOWNBEAT_THRES);
+      postMessage({
+        type: "scoreUpdate",
+        scoreState: this.getScoreState()
+      })
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Offline beat phase tracking for transcription refinement
+   * @param midiNoteSeq 
+   */
+  async offlineTranscription(midiNoteSeq) {
+    throw Error("NotImplemented")
   }
 
   private createEmptyMeasure(num: number): Measure {
@@ -206,6 +247,7 @@ export class TranscriptionEngine {
 
   getScoreState(): ScoreState {
     // Return a deep-ish clone to avoid reference issues
+    this._measures = convertStructuredNotesToMeasures(this.structuredNotes)
     return {
       measures: JSON.parse(JSON.stringify(this._measures))
     };
@@ -214,72 +256,136 @@ export class TranscriptionEngine {
   getRawHistory() {
     return this.rawEvents;
   }
+}
 
 
-  /**
-  * @deprecated use trackBeat to post message to worker.
-  */
-  async trackBeatProb(event: RawMidiEvent) {
-    if (event.type === 'on' && this.models.beatTracker) {
-      const [beatProb, downbeatProb] = await this.models.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
-      this.beatProbs.push(beatProb)
-      this.downbeatProbs.push(downbeatProb)
-    }
-    let retBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
-    let retDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
-    return [retBeatProb, retDownbeatProb]
+/**
+ * Converts a flat array of StructuredNotes into grouped Measures,
+ * using predicted beats to calculate dynamic time signatures and strictly
+ * clipping durations to avoid overlap and boundary violations.
+ */
+export function convertStructuredNotesToMeasures(
+  structNotes: StructuredNote[],
+  cleanupRest: boolean = true
+): Measure[] {
+  if (structNotes.length === 0) {
+    return [{ number: 1, notes: [], timeSignature: [4, 4], keySignature: 0 }];
   }
 
-  /**
-   * @deprecated - see transcribeMidi
-   */
-  async drawMidiEvent(event: RawMidiEvent, updateSheetCB: (state: ScoreState) => void, predBeatProb?: number, predDownbeatProb?: number) {
-    if (!this.models.isAllLoaded) {
-      console.warn("TranscriptionEngine: models are not all loaded!")
-      return
-    }
+  // 1. Group notes by their assigned measure number
+  const measureMap = new Map<number, StructuredNote[]>();
+  for (const note of structNotes) {
+    if (!measureMap.has(note.measure)) measureMap.set(note.measure, []);
+    measureMap.get(note.measure)!.push(note);
+  }
 
-    // Filter out common MIDI noise if necessary (like active sensing)
-    if (event.velocity === undefined) return;
+  const sortedMeasureNumbers = Array.from(measureMap.keys()).sort((a, b) => a - b);
+  const measures: Measure[] = [];
 
-    this.rawEvents.push(event);
-    this.currentBlockMidi.push(event);
+  for (let i = 0; i < sortedMeasureNumbers.length; i++) {
+    const mNum = sortedMeasureNumbers[i];
+    const rawNotes = measureMap.get(mNum)!;
 
-    // let retBeatProb = this.beatProbs.length > 0 ? this.beatProbs[this.beatProbs.length - 1] : 0
-    // let retDownbeatProb = this.downbeatProbs.length > 0 ? this.downbeatProbs[this.downbeatProbs.length - 1] : 0
+    // 2. Infer Time Signature from beat labels
+    const beatNotes = rawNotes.filter(n => n.midiEvent && n.midiEvent.beatType !== 'n');
 
-    if (event.type === 'on') {
-      this.activeNotes.set(event.pitch, event);
-
-      // Inference for beat tracking
-      let [beatProb, downbeatProb] = [0, 0]
-      if (predBeatProb == null || predDownbeatProb == null) {
-        console.debug("Running - internal beat tracking. You may want to avoid this as some heuristic post processing done out outside");
-        [beatProb, downbeatProb] = await this.trackBeat(event);
-      } else {
-        [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
-      }
-      // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
-      event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
-      event.handType = this.predictHandType(event)
-
-      // If we detect a beat (>0.5 prob), we commit the current block of notes
-      if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
-        // console.debug("Beat predicted:", beatProb, downbeatProb)
-        const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
-        this.currentBlockMidi = [] // Clear pending MIDI
-        // console.debug("new Struct Note list:", newStructNotes)
-        this._measures = convertStructuredNotesToMeasures(newStructNotes) // Replace all measures with updated StructuredNotes
-        // this.processBlock(downbeatProb > DOWNBEAT_THRES);
-        updateSheetCB(this.getScoreState());
-      }
-    } else if (event.type == 'off') {
-      // For online transcription, we can ignore 'off' 
-      this.activeNotes.delete(event.pitch);
-    } else if (event.type == 'cc') {
-      // Continuous control event. may use this as hint for downbeat
+    let inferredBeats = 4; // Default to 4
+    if (beatNotes.length > 0) {
+      const maxBeatOnset = Math.max(...beatNotes.map(n => n.onset));
+      inferredBeats = Math.round(maxBeatOnset) + 1;
     } else {
-      console.warn("received unknown event type:", event)
+      // Fallback to content-based extent if no beats were specifically predicted
+      const maxExtent = rawNotes.reduce((max, n) => Math.max(max, n.onset + n.duration), 0);
+      inferredBeats = Math.max(1, Math.ceil(maxExtent));
+    }
+
+    // Clamp to a reasonable range
+    inferredBeats = Math.min(MAX_QUARTER_MEASURE, Math.max(1, inferredBeats));
+
+    // 3. Apply strict clipping heuristics
+    const cleanedNotes = applyScoreHeuristics(rawNotes, inferredBeats, cleanupRest);
+
+    measures.push({
+      number: mNum,
+      notes: cleanedNotes,
+      timeSignature: [inferredBeats, 4],
+      keySignature: 0
+    });
+  }
+  // console.debug("Mm:", measures)
+  return measures;
+}
+
+/**
+ * Heuristic cleanup for transcription aesthetics:
+ * 1. Clips durations so they never exceed the next note's onset in the same staff/voice.
+ * 2. Clips durations and onsets to stay within the inferred measure boundary.
+ */
+function applyScoreHeuristics(notes: StructuredNote[], measureLength: number, cleanupRest: boolean = false): StructuredNote[] {
+  // Sort primarily by staff and onset for sequential processing
+  const sorted = notes.map(n => ({ ...n })).sort((a, b) => {
+    if (a.staff !== b.staff) return a.staff - b.staff;
+    if (a.voice !== b.voice) return a.voice - b.voice;
+    return a.onset - b.onset;
+  });
+
+  const result: StructuredNote[] = [];
+
+  // Group notes by staff-voice keys for sequential duration capping
+  const grouped: Record<string, StructuredNote[]> = {};
+  for (const note of sorted) {
+    const key = `${note.staff}-${note.voice || 1}`;
+    if (!grouped[key]) grouped[key] = [];
+    grouped[key].push(note);
+  }
+
+  for (const key in grouped) {
+    const voiceNotes = grouped[key];
+    for (let i = 0; i < voiceNotes.length; i++) {
+      const curr = voiceNotes[i];
+
+      // A. Ensure onset is within bounds
+      if (curr.onset >= measureLength) {
+        curr.onset = Math.max(0, measureLength - 0.25);
+      }
+
+      // 2. Find the next onset in this voice that is strictly greater than current onset
+      // This ensures that all notes in a chord have the same 'availableSpace' relative to the next event.
+      let nextOnset = measureLength;
+      for (let j = 0; j < voiceNotes.length; j++) {
+        // Use a small epsilon to safely handle floating point precision
+        if (voiceNotes[j].onset > curr.onset + 0.01) {
+          if (voiceNotes[j].onset < nextOnset) {
+            nextOnset = voiceNotes[j].onset;
+          }
+        }
+      }
+
+      const availableSpace = nextOnset - curr.onset;
+
+      // Quantize current duration to the 16th grid (0.25)
+      curr.duration = Math.round(curr.duration * 4) / 4;
+
+      if (cleanupRest) {
+        const gap = availableSpace - curr.duration;
+        // If the gap is small (<= 0.5 quarters, which covers 8th and 16th rests), 
+        // extend the note to meet the next note's onset.
+        if (gap > 0 && gap <= 0.51) {
+          curr.duration = availableSpace;
+        }
+      }
+
+      // Final safety clamp: duration shouldn't exceed available space
+      if (curr.duration > availableSpace + 0.01) {
+        curr.duration = Math.max(0.25, Math.round(availableSpace * 4) / 4);
+      }
+
+      // Ensure minimum duration of a 16th note
+      if (curr.duration <= 0) curr.duration = 0.25;
+
+      result.push(curr);
     }
   }
+  // Secondary sort to ensure output order matches staff and onset
+  return result.sort((a, b) => (a.staff - b.staff) || (a.onset - b.onset));
 }
