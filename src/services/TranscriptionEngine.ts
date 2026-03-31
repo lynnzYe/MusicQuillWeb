@@ -96,6 +96,7 @@ export class TranscriptionEngine {
     this.beatProbs = []
     this.downbeatProbs = []
     this.activeNotes.clear();
+    this.structNoteMap.clear()
     this.structuredNotes = [];
     this._measures = [this.createEmptyMeasure(1)];
     this.currentBlockMidi = [];
