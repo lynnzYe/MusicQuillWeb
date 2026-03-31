@@ -135,6 +135,11 @@ const App: React.FC = () => {
         setModelStatus(modelStats);
       }
     };
+    /**
+     * trackBeat -> scoreUpdate (transcriptionEngine decides when to trigger scoreUpdate)
+     * scoreUpdate -> drawMidiToScore
+     * drawMidiToScore -> ScoreDisplay global repaint
+     */
   }, [drawMidiToScore]);
 
   /*******************************

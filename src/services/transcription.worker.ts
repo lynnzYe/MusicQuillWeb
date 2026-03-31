@@ -11,7 +11,8 @@ const engine = new TranscriptionEngine(models); // Singleton TranscriptionEngine
  * 
  * @method scoreUpdate
  * - returns updated StructuredNote[] 
- * - ready to be converted to xml (TranscriptionEngine.transcribeMidi)
+ * - each scoreUpdate call will trigger a throttled score global repaint in ScoreDisplay
+ *  - ret StructuredNotes -> generatedXml -> xml state update -> useEffect[xml] in ScoreDisplay
  * 
  * @method beatProbUpdate
  * - returns predicted beat/downbeat probability for input MIDI event (stateful)
