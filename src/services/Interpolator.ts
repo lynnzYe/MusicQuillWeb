@@ -2,22 +2,28 @@
 
 import { Measure, RawMidiEvent, StructuredNote } from '../types/types';
 import { INTERPOLATE_LEN, CHORD_THRES, MAX_QUARTER_MEASURE, QUANTIZE_LEVEL } from '../types/music'
-
+import { getMidiID } from '../util/util'
 // TODO sometimes the interpolator separates two nearby beats to different measures/positions, some weird bug with shift measure?
 
 
+
+interface IntpResult {
+    snotes: StructuredNote[],
+    snoteMap: Map<string, StructuredNote>
+}
 
 export abstract class OnlineInterpolator {
     processBeat(beatTime: number,
         midiSegmentEvents: RawMidiEvent[],
         cleanupRest?: boolean
-    ): StructuredNote[] {
+    ): IntpResult {
         // Update StructuredNote per beat received (for MIDI events in between)
-        return []
+        return {
+            snotes: [], snoteMap: null
+        }
     }
     reset() { }
 }
-
 
 export class NaiveOnlineInterpolator extends OnlineInterpolator {
     private beatTimes: number[] = [];
@@ -35,9 +41,10 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
      * @param midiSegmentEvents 
      * @returns quantized StructuredNote array
      */
-    processBeat(beatTime: number, midiSegmentEvents: RawMidiEvent[]): StructuredNote[] {
+    processBeat(beatTime: number, midiSegmentEvents: RawMidiEvent[]): IntpResult {
         console.debug("midi segment looks like", midiSegmentEvents)
         var retStructNotes: StructuredNote[] = []
+        var retSnoteMap = new Map<string, StructuredNote>();
 
         const sortedMIDI = [...midiSegmentEvents].sort((a, b) => a.timestamp - b.timestamp);
         const prevBeatTime = this.beatTimes.length > 0
@@ -90,7 +97,9 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             const onset = this.currentMeasureQuarterOffset + gridIndex + quantizedInBeat;
 
             if (event.type === 'on') {
-                retStructNotes.push(this.handleNoteOn(event, onset));
+                let sNote = this.handleNoteOn(event, onset)
+                retSnoteMap.set(getMidiID(event), sNote)
+                retStructNotes.push(sNote);
             } else if (event.type === 'off') {
                 this.handleNoteOff(event, onset);
             }
@@ -112,7 +121,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             this.beatTimes.shift();
         }
 
-        return retStructNotes;
+        return { snotes: retStructNotes, snoteMap: retSnoteMap }
     }
 
     private buildBeatGrid(prevBeatTime: number, currBeatTime: number): number[] {
@@ -123,7 +132,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
     }
 
     private handleNoteOn(event: RawMidiEvent, onset: number) {
-        const id = `${event.timestamp}-${event.pitch}`;
+        const id = getMidiID(event);
         const note: StructuredNote = {
             id,
             pitch: event.pitch,

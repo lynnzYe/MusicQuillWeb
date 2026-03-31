@@ -34,6 +34,8 @@ export class TranscriptionEngine {
    * - All ScoreUpdates will query this variable.
   *******************************************************************************/
   private structuredNotes: StructuredNote[] = []; // Stores all qunatized MIDI notes
+  private structNoteMap = new Map<string, StructuredNote>(); // Stores mapping from MIDI id to struct note
+  // Obtain MIDI id by getMidiID
 
   /**
    * @var _measures
@@ -213,10 +215,12 @@ export class TranscriptionEngine {
     // If we detect a beat (>0.5 prob), we commit the current block of notes
     if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
       // console.debug("Beat predicted:", beatProb, downbeatProb)
-      const newStructNotes = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
-
-      console.debug("add new Struct Note list:", newStructNotes)
-      this.structuredNotes.push(...newStructNotes)
+      const intpResult = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
+      // console.debug("add new Struct Note list:", intpResult.snotes)
+      this.structuredNotes.push(...intpResult.snotes)
+      intpResult.snoteMap.forEach((value, key) => {
+        this.structNoteMap.set(key, value);
+      });
 
       // this.processBlock(downbeatProb > DOWNBEAT_THRES);
       postMessage({
