@@ -143,7 +143,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             voice: 1,
             measure: this.currentMeasureNumber,
             midiEvent: event,
-            offlineFix: false
+            offlineFix: false // Whether we trust the revision
         };
         this.activeNotes.set(event.pitch, { startTime: event.timestamp, structNote: note });
         return note;
@@ -178,7 +178,6 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
             if (Math.abs(downbeatTime - noteTimestamp) < CHORD_THRES) {
                 note.measure = this.currentMeasureNumber;
                 note.onset = 0;
-                note.offlineFix = true;
             } else if (downbeatTime - noteTimestamp > CHORD_THRES * 1.5) {
                 break;
             }
