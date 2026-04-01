@@ -48,6 +48,17 @@ export default class MultBPTokenizer {
         this._loadConfig();
     }
 
+    public maxNoteCount() {
+        return Math.floor(this.max_enc_length / 2)
+    }
+
+    public bosToken() {
+        return this.token_offset_map['bos']
+    }
+    public eosToken() {
+        return this.token_offset_map['eos']
+    }
+
     private _loadConfig() {
         let currentOffset = 0;
         const types = this.config.token_type_list;
@@ -133,5 +144,53 @@ export default class MultBPTokenizer {
         }
 
         return tokens;
+    }
+
+    /**
+     * Decodes interleaved beat tokens into [Tactus, Tatum] pairs.
+     * If invalid token predicted, set to -1. -> [-1, 12] for invalid tactus valid tatum
+     * @param beatTokens 1D array of tokens (may includes BOS/EOS/PAD, though PAD should not appear)
+     * @returns Array of [tactusIndex, tatumIndex]
+     */
+    decodeBeat(beatTokens: number[]): number[][] {
+        const tactusOffset = this.token_offset_map['tactus'];
+        const tatumOffset = this.token_offset_map['tatum'];
+
+        // Limits based on vocab size to ensure tokens are in the correct "bucket"
+        const tactusMax = tactusOffset + this.vocab_size_map['tactus'];
+        const tatumMax = tatumOffset + this.vocab_size_map['tatum'];
+
+        const bosId = this.token_offset_map['bos'];
+        const eosId = this.token_offset_map['eos'];
+        const padId = this.token_offset_map['pad'];
+
+        // 1. Filter out structural tokens
+        const dataTokens = beatTokens.filter(t => t !== bosId && t !== eosId && t !== padId);
+
+        if (dataTokens.length === 0) return [];
+
+        const result: number[][] = [];
+        // 2. Process pairs
+        for (let i = 0; i < dataTokens.length; i += 2) {
+            const t1 = dataTokens[i];
+            const t2 = dataTokens[i + 1]; // Might be undefined if odd length
+
+            // Decode Tactus (Expected at even indices: 0, 2, 4...)
+            const tactusIdx = (t1 >= tactusOffset && t1 < tactusMax)
+                ? t1 - tactusOffset
+                : -1;
+
+            // Decode Tatum (Expected at odd indices: 1, 3, 5...)
+            let tatumIdx = -1;
+            if (t2 !== undefined) {
+                tatumIdx = (t2 >= tatumOffset && t2 < tatumMax)
+                    ? t2 - tatumOffset
+                    : -1;
+            }
+
+            result.push([tactusIdx, tatumIdx]);
+        }
+
+        return result;
     }
 }
