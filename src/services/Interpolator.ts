@@ -192,10 +192,3 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
         this.lastMeasureShiftTime = -1000;
     }
 }
-
-class OfflineInterpolator {
-    /**
-     * Offline Interpolator: receive beat phase information, update structured notes in place
-     * 
-     */
-}

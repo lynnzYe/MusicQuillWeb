@@ -7,9 +7,12 @@ export interface RawMidiEvent {
   velocity: Velocity;
   timestamp: number;
   type: 'on' | 'off' | 'cc';
+
+  // Auxiliary attributes just for convenience.
   beatType?: 'b' | 'db' | 'n'; // Beat, downbeat, normal
+  isDbtGuide?: boolean;
   handType?: 'treble' | 'bass';
-  // not handling channel yet to simplify the logic a bit
+  channel?: number
 }
 
 // Added to resolve import error in App.tsx
@@ -18,6 +21,10 @@ export interface MidiPortInfo {
   name: string;
 }
 
+/**
+ * StructuredNote has a one-to-one mapping with each RawMidiEvent note-on
+ * We rely on this relationship for offline score update.
+ */
 export interface StructuredNote {
   id: string;
   pitch: Pitch;
@@ -30,6 +37,8 @@ export interface StructuredNote {
   // Helper variables
   midiEvent?: RawMidiEvent // Tracking for time signature inference 
   offlineFix?: boolean;
+
+  bpInfo?: number[] // Stores offline MBT pred result for post-processing
 }
 
 export interface Measure {

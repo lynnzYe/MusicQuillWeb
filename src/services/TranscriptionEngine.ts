@@ -12,6 +12,9 @@ import { MAX_QUARTER_MEASURE } from '../types/music'
 
 import { NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
 import { ModelRegistry } from './ModelRegistry';
+import { getMidiID } from '../util/util';
+import { BeatPoint, createBeatPoints, computeBeatGridFromBeatPoints } from './OfflineInterpolator'
+
 
 export const emptyMeasure =
 {
@@ -26,6 +29,12 @@ export const emptyMeasure =
 const PAST_CONTEXT_LEN = 10; // Also feed the past n notes to offline MBT for better context
 const TRIGGER_REFINE_DBT_COUNT = 5; // max wait n downbeats since last offline update to trigger a new one
 const TRIGGER_REFINE_NOTE_COUNT = 30; // If no downbeats predicted, max number of notes to wait for since last update
+
+
+/////////////////////////////////////////////////
+/*             START OF MAIN LOGIC             */
+/////////////////////////////////////////////////
+
 
 export class TranscriptionEngine {
   private models: ModelRegistry // All ML models stored in this variable
@@ -49,7 +58,6 @@ export class TranscriptionEngine {
    * - For offline mbt, we need to reconcile prediction results with current score
    ***********************************************************************************/
   private onlineInterpolator: OnlineInterpolator
-  private offlineRefiner
 
   /********************************************************************************
    * Auxiliary states
@@ -113,7 +121,67 @@ export class TranscriptionEngine {
     await this.models.disposeAll()
   }
 
+  queryBeatPhase(midiEvents: RawMidiEvent[]): BeatPoint[] {
+    if (midiEvents.length == 0) { return [] }
+    midiEvents = midiEvents.sort((a, b) => a.timestamp - b.timestamp);
+    const retBpEvents: BeatPoint[] = [];
+    midiEvents.forEach((mid) => {
+      const id = getMidiID(mid);
+      const structNote = this.structNoteMap[id];
 
+      if (structNote && structNote.bpInfo) {
+        retBpEvents.push({
+          timestamp: mid.timestamp,
+          tactus: structNote.bpInfo[0],
+          tatum: structNote.bpInfo[1],
+          isAnchor: !!mid.isDbtGuide || structNote.bpInfo[0] === 0, // Maybe should trust past downbeats else score error
+          // Or you can also do global beat phase reconcilation. also more complexity.
+          midiPtr: mid
+        });
+      }
+    });
+    if (retBpEvents.length == 0) {
+      console.warn("queryBeatPhase but no history found. ")
+    }
+    return retBpEvents
+  }
+
+  /**
+   *  Refine & reconcile beat phase given past predictions. Update structured notes in place
+   * - only update the onset and measure number of StructuredNotes within the span
+   * @param midiNotes 
+   * @param beatPhase 
+   * @param startIdx 
+   * @param endIdx 
+   */
+  refineScore(beatPhase: number[][], startIdx: number, endIdx: number) {
+    // 1. extract beat phase from each note
+    const bpEvents = new Map<number, number[]>();
+    const currentMidiSegment = this.rawEvents.slice(startIdx, endIdx).sort((a, b) => a.timestamp - b.timestamp);
+    const currBeatPoints = createBeatPoints(currentMidiSegment, beatPhase)
+    const currBeatGrid = computeBeatGridFromBeatPoints(currBeatPoints)
+
+    // 2. Extract past beat events for reconciliation
+    const pastBpEvents = new Map<number, number[]>();
+    const contextStart = Math.max(0, startIdx - PAST_CONTEXT_LEN);
+    const pastSegment = this.rawEvents.slice(contextStart, startIdx).sort((a, b) => a.timestamp - b.timestamp);
+    const pastBeatPoints = this.queryBeatPhase(pastSegment)
+    const pastBeatGrid = computeBeatGridFromBeatPoints(pastBeatPoints) // TODO @Bmois maybe can cache this computation (though should not be too costly)
+
+    // 3. Reconcile with past predictions & MIDI timestamps
+    // - past predictions: 
+    //   - phase mismatch: which downbeat to trust
+    //   - tempo mismatch: beat phase conflict
+    // - timestamps: 
+    //   - tempo mismatch: reject too sudden tempo change (heuristic)
+
+
+
+    // 2. Compute measure/onset from beat phase
+
+
+    // 3. Overwrite each score note's onset and measure
+  }
 
   /**
    * Main entry point for transcribing new MIDI events. 
@@ -218,13 +286,13 @@ export class TranscriptionEngine {
   * @param midiNoteSeq 
   */
   async offlineTranscription() {
+    console.debug("Start of offline transcription")
     const [startIdx, endIdx] = this.calOfflineUpdateSpan()
     const midiSeq = this.rawEvents.slice(startIdx, endIdx)
-    const beatPhase = this.trackBeatPhase(midiSeq) // beatPhase labels correspond to rawEvents[startIdx: endIdx]
-
+    console.debug("Midi seq span:", startIdx, endIdx, midiSeq)
+    const beatPhase = await this.trackBeatPhase(midiSeq) // beatPhase labels correspond to rawEvents[startIdx: endIdx]
+    this.refineScore(beatPhase, startIdx, endIdx)
     // Update StructuredNote[] with beatPhase info, reconcile prediction with history
-    this.offlineRefiner;
-
 
     /**
      * Reconcile prediction result with current history
@@ -299,7 +367,6 @@ export class TranscriptionEngine {
    */
   shouldOfflineRefine(): boolean {
     if (this.pendingDownbeatCount > TRIGGER_REFINE_DBT_COUNT || this.pendingNoteCount > TRIGGER_REFINE_NOTE_COUNT) {
-      console.debug("Offline Refinement will be triggered")
       return true
     }
     return false
