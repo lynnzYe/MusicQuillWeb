@@ -1,3 +1,4 @@
+import { BeatPoint } from "../services/OfflineInterpolator";
 
 export type Pitch = number;
 export type Velocity = number;
@@ -38,7 +39,8 @@ export interface StructuredNote {
   midiEvent?: RawMidiEvent // Tracking for time signature inference 
   offlineFix?: boolean;
 
-  bpInfo?: number[] // Stores offline MBT pred result for post-processing
+  bpPoint?: BeatPoint // Stores offline MBT pred result for post-processing
+  // Remember to set reference to bpPoint after score update
 }
 
 export interface Measure {
@@ -51,7 +53,6 @@ export interface Measure {
 export interface ScoreState {
   measures: Measure[];
 }
-
 
 export interface ModelStatus {
   name: string;

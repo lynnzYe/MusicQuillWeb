@@ -13,7 +13,7 @@ import { MAX_QUARTER_MEASURE } from '../types/music'
 import { NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
 import { ModelRegistry } from './ModelRegistry';
 import { getMidiID } from '../util/util';
-import { BeatPoint, createBeatPoints, computeBeatGridFromBeatPoints } from './OfflineInterpolator'
+import { BeatPoint, createBeatPoints } from './OfflineInterpolator'
 
 
 export const emptyMeasure =
@@ -26,7 +26,7 @@ export const emptyMeasure =
   }]))
 };
 
-const PAST_CONTEXT_LEN = 10; // Also feed the past n notes to offline MBT for better context
+const PAST_CONTEXT_LEN = 20; // Also feed the past n notes to offline MBT for better context
 const TRIGGER_REFINE_DBT_COUNT = 5; // max wait n downbeats since last offline update to trigger a new one
 const TRIGGER_REFINE_NOTE_COUNT = 30; // If no downbeats predicted, max number of notes to wait for since last update
 
@@ -77,6 +77,7 @@ export class TranscriptionEngine {
   private pendingDownbeatCount = 0; // number of downbeats elapsed since last offline refinement
   private pendingNoteCount = 0; // number of note-on events elapsed since last offline refinement
   private offlinePtr = 0; // Points to the last midi event updated by offline refinement
+  private allBeatPoints = [] // Stores beat phase prediction for each MIDI note
 
 
 
@@ -102,16 +103,22 @@ export class TranscriptionEngine {
 
   reset() {
     this.rawEvents = [];
-    this.beatProbs = []
-    this.downbeatProbs = []
-    this.pendingDownbeatCount = 0
-    this.pendingNoteCount = 0
-    this.offlinePtr = 0
+    this._measures = [this.createEmptyMeasure(1)];
     this.activeNotes.clear();
     this.structNoteMap.clear()
     this.structuredNotes = [];
-    this._measures = [this.createEmptyMeasure(1)];
+
+    // Online helper
+    this.beatProbs = []
+    this.downbeatProbs = []
     this.currentBlockMidi = [];
+
+    // Offline helper
+    this.offlinePtr = 0
+    this.pendingNoteCount = 0
+    this.pendingDownbeatCount = 0
+    this.allBeatPoints = []
+
     // Add model (hidden state) reset here
     this.models.resetAll()
     this.onlineInterpolator.reset()
@@ -129,19 +136,12 @@ export class TranscriptionEngine {
       const id = getMidiID(mid);
       const structNote = this.structNoteMap[id];
 
-      if (structNote && structNote.bpInfo) {
-        retBpEvents.push({
-          timestamp: mid.timestamp,
-          tactus: structNote.bpInfo[0],
-          tatum: structNote.bpInfo[1],
-          isAnchor: !!mid.isDbtGuide || structNote.bpInfo[0] === 0, // Maybe should trust past downbeats else score error
-          // Or you can also do global beat phase reconcilation. also more complexity.
-          midiPtr: mid
-        });
+      if (structNote && structNote.bpPoint) {
+        retBpEvents.push(structNote.bpPoint);
       }
     });
     if (retBpEvents.length == 0) {
-      console.warn("queryBeatPhase but no history found. ")
+      console.info("queryBeatPhase but no history found. ")
     }
     return retBpEvents
   }
@@ -159,14 +159,9 @@ export class TranscriptionEngine {
     const bpEvents = new Map<number, number[]>();
     const currentMidiSegment = this.rawEvents.slice(startIdx, endIdx).sort((a, b) => a.timestamp - b.timestamp);
     const currBeatPoints = createBeatPoints(currentMidiSegment, beatPhase)
-    const currBeatGrid = computeBeatGridFromBeatPoints(currBeatPoints)
 
     // 2. Extract past beat events for reconciliation
-    const pastBpEvents = new Map<number, number[]>();
-    const contextStart = Math.max(0, startIdx - PAST_CONTEXT_LEN);
-    const pastSegment = this.rawEvents.slice(contextStart, startIdx).sort((a, b) => a.timestamp - b.timestamp);
-    const pastBeatPoints = this.queryBeatPhase(pastSegment)
-    const pastBeatGrid = computeBeatGridFromBeatPoints(pastBeatPoints) // TODO @Bmois maybe can cache this computation (though should not be too costly)
+    const pastBeatPoints = this.allBeatPoints;
 
     // 3. Reconcile with past predictions & MIDI timestamps
     // - past predictions: 
@@ -376,8 +371,8 @@ export class TranscriptionEngine {
    * Given this.rawEvents, find the span of midi notes to be fed to offline MBT.
    * NOTICE: will need to reconcile with existing history & online MBT measure status
    */
-  calOfflineUpdateSpan() {
-    const startIdx = Math.max(this.offlinePtr, this.rawEvents.length - this.pendingNoteCount - PAST_CONTEXT_LEN)
+  private calOfflineUpdateSpan() {
+    const startIdx = Math.max(this.offlinePtr - PAST_CONTEXT_LEN, 0) // this.rawEvents.length - this.pendingNoteCount - PAST_CONTEXT_LEN
     const endIdx = Math.min(this.rawEvents.length, startIdx + this.models.bpTracker!.tokenizer.maxNoteCount())
     return [startIdx, endIdx]
   }

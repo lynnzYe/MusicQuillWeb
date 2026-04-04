@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { RawMidiEvent } from '../types/types'
 import { exampleMidiSeq } from './testTokenizer.test'
 
-import { BeatPoint, computeBpPosFromBeatPoints, sliceIntoMeasures, refineMeter, computeBeatGridFromBeatPoints, precomputeBeatGrid, groupMeasures, accumulateSegmentPhase, globalTactusToRestructuredMeasure } from '../services/OfflineInterpolator'
+import { BeatPoint, computeBpPosFromBeatPoints, sliceIntoMeasures, refineMeter, precomputeBeatGrid, groupMeasures, accumulateSegmentPhase, globalTactusToRestructuredMeasure } from '../services/OfflineInterpolator'
 import { Beaker } from 'lucide-react'
 import { exp } from '@tensorflow/tfjs'
 
@@ -73,6 +73,72 @@ const bpoints: BeatPoint[] = [
     { timestamp: 5158.10441971, tactus: 2, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[63] }
 ]
 
+const secBpoints: BeatPoint[] = [
+    { timestamp: 3775.62999725, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[0] },
+    { timestamp: 3851.48429871, tactus: 1, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[1] },
+    { timestamp: 3948.70638847, tactus: 1, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[2] },
+    { timestamp: 4049.13330078, tactus: 1, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[3] },
+    { timestamp: 4102.55193710, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[4] },
+    { timestamp: 4110.03065109, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[5] },
+    { timestamp: 4115.37265778, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[6] },
+    { timestamp: 4121.78277969, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[7] },
+    { timestamp: 4197.63708115, tactus: 2, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[8] },
+    { timestamp: 4295.92752457, tactus: 2, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[9] },
+    { timestamp: 4385.67066193, tactus: 2, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[10] },
+    { timestamp: 4449.77331161, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[11] },
+    { timestamp: 4462.59355545, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[12] },
+    { timestamp: 4466.86697006, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[13] },
+    { timestamp: 4470.07226944, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[14] },
+    { timestamp: 4538.44833374, tactus: 3, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[15] },
+    { timestamp: 4604.68721390, tactus: 3, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[16] },
+    { timestamp: 4688.02022934, tactus: 3, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[17] },
+    { timestamp: 4753.19099426, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[18] },
+    { timestamp: 4773.49042892, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[19] },
+    { timestamp: 4773.49042892, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[20] },
+    { timestamp: 4776.69525146, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[21] },
+    { timestamp: 4860.02826691, tactus: 0, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[22] },
+    { timestamp: 4920.92561722, tactus: 0, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[23] },
+    { timestamp: 4986.09638214, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[24] },
+    { timestamp: 5009.60063934, tactus: 0, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[25] },
+    { timestamp: 5038.44690323, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[26] },
+    { timestamp: 5065.15598297, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[27] },
+    { timestamp: 5088.66024017, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[28] },
+    { timestamp: 5158.10441971, tactus: 1, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[29] },
+    { timestamp: 5255.32627106, tactus: 1, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[30] },
+    { timestamp: 5362.16354370, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[31] },
+    { timestamp: 5365.36884308, tactus: 1, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[32] },
+    { timestamp: 5380.32579422, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[33] },
+    { timestamp: 5444.42844391, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[34] },
+    { timestamp: 5458.31727982, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[35] },
+    { timestamp: 5544.85559464, tactus: 2, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[36] },
+    { timestamp: 5621.77848816, tactus: 2, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[37] },
+    { timestamp: 5693.35937500, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[38] },
+    { timestamp: 5704.04291153, tactus: 2, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[39] },
+    { timestamp: 5728.61576080, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[40] },
+    { timestamp: 5761.73496246, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[41] },
+    { timestamp: 5786.30781174, tactus: 3, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[42] },
+    { timestamp: 5848.27327728, tactus: 3, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[43] },
+    { timestamp: 5869.64082718, tactus: 3, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[44] },
+    { timestamp: 5948.70042801, tactus: 3, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[45] },
+    { timestamp: 6020.28131485, tactus: 3, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[46] },
+    { timestamp: 6087.58878708, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[47] },
+    { timestamp: 6093.99890900, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[48] },
+    { timestamp: 6100.40950775, tactus: 0, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[49] },
+    { timestamp: 6189.08452988, tactus: 0, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[50] },
+    { timestamp: 6259.59682465, tactus: 0, tatum: 12, isAnchor: false, midiPtr: exampleMidiSeq[51] },
+    { timestamp: 6333.31441879, tactus: 0, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[52] },
+    { timestamp: 6443.35699081, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[53] },
+    { timestamp: 6446.56229019, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[54] },
+    { timestamp: 6448.69899750, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[55] },
+    { timestamp: 6451.90382004, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[56] },
+    { timestamp: 6637.80069351, tactus: 1, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[57] },
+    { timestamp: 6637.80069351, tactus: 1, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[58] },
+    { timestamp: 6637.80069351, tactus: 1, tatum: 18, isAnchor: false, midiPtr: exampleMidiSeq[59] },
+    { timestamp: 6708.31346512, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[60] },
+    { timestamp: 6725.40760040, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[61] },
+    { timestamp: 6786.30495071, tactus: 2, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[62] },
+    { timestamp: 6791.64648056, tactus: 2, tatum: 6, isAnchor: false, midiPtr: exampleMidiSeq[63] },
+]
 
 const targetBeatPosList = [
     { tactus: 1, tatum: 0, beatpoints: [[Object], [Object], [Object], [Object]], timestamp: 2059.822916985 },
@@ -170,27 +236,31 @@ test('check offline phase correction for Chopin Op.10-4', () => {
     // segments.forEach(e => {
     //     console.debug('Segments:', e)
     // })
-    console.debug('Segments:', segments)
+    // console.debug('Segments:', segments)
 
     // 2. calibrate phase for each group
     const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
     expect(processedSegments.length).toEqual(1)
-    console.debug('processed:', processedSegments)
+    // console.debug('processed:', processedSegments)
 
     const phaseCorrectedMeasures = globalTactusToRestructuredMeasure(processedSegments)
-    // console.debug("phase corrected measures", phaseCorrectedMeasures)
+    // console.debug("phase corrected measqgures", phaseCorrectedMeasures)
     expect(phaseCorrectedMeasures.length).toEqual(4)
     expect(phaseCorrectedMeasures.at(0)?.bpPositions.length == 4)
     expect(phaseCorrectedMeasures.at(1)?.bpPositions.length == 16)
     expect(phaseCorrectedMeasures.at(2)?.bpPositions.length == 16)
     expect(phaseCorrectedMeasures.at(3)?.bpPositions.length == 2) // Last measure two beat positions
-
+    console.debug("Measure", 0, phaseCorrectedMeasures[0])
     // phaseCorrectedMeasures.forEach((e, idx) => {
     //     console.debug("Measure", idx, e)
     // })
 
 })
 
+test('check offline reconciliation!!! Big test', () => {
+
+
+})
 
 
 // TODO @Bmois add 6/8 test case Chopin Ballade No.2

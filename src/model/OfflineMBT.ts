@@ -1,12 +1,19 @@
 import * as ort from 'onnxruntime-web';
 import MultBPTokenizer, { DT_TOKEN_CONFIG } from './MidiTokenizer'
 
+
 const origin = typeof self !== 'undefined' ? self.location.origin : 'http://localhost:3000';
 const CKPT_DIR = origin + "/MusicQuill";
 ort.env.logLevel = "error";
 ort.env.wasm.wasmPaths = origin + "/MusicQuill/wasm/";
 
 let offlineMbtTestPromise: Promise<void> | null = null;
+
+function assert(condition: boolean, message: string): asserts condition {
+    if (!condition) {
+        throw new Error(`Assertion failed: ${message}`);
+    }
+}
 
 function tqdm(current: number, total: number, startTime: number) {
     const elapsed = (Date.now() - startTime) / 1000;
@@ -47,21 +54,38 @@ export default class OfflineMBT {
                 graphOptimizationLevel: "extended",
             });
 
-            // await this.testModel();
-            await this.testSample();
+            await this.testModel();
+            // await this.testHintedGeneration();
+            // await this.testSample();
         })();
 
         return OfflineMBT.initPromise;
     }
 
-    async predict(midiTokens: number[], maxLen: number = -1) {
+    /**
+     * Predict beat tokens given tokenized MIDI notes
+     * - 2 beat tokens per midi note, (pitch, time) => (tactus, tatum)
+     * @param midiTokens sequence of tokenized MIDI notes
+     * @param maxLen max number of notes to predict (this is n_notes)
+     * @param prevBeatTokens If you want to hint the model with its past predictions!
+     * @returns 
+     */
+    async predict(midiTokens: number[], maxNote: number = -1, prevBeatTokens: number[] | null = null) {
         if (!this.encoderSession || !this.decoderSession) throw new Error("Model not initialized");
+        const prevBeatTokenLen = prevBeatTokens == null ? 0 : prevBeatTokens.length
+
+        // 0. Sanity Checks
+        assert(prevBeatTokenLen <= midiTokens.length, "prev beat tokens cannot exceed input midi token num!")
+        assert(prevBeatTokenLen % 2 == 0, `${prevBeatTokenLen}: if prev token provided, it must be pairs of beat tokens`)
+
+        let maxNewLen = maxNote * 2
+        if (maxNote < 0) {
+            maxNewLen = Math.floor((midiTokens.length - prevBeatTokenLen) / 2) * 2 // Assuming 2 tokens per note, 2 beat token per note
+        }
+        assert(prevBeatTokenLen + maxNewLen <= midiTokens.length, "can only generate up to provided midi token length")
 
         const batchSize = 1;
         const seqLenEnc = midiTokens.length;
-        if (maxLen < 0) {
-            maxLen = Math.floor(midiTokens.length / 2) * 2 // Assuming 2 tokens per note, 2 beat token per note
-        }
 
         // 1. Prepare Encoder Inputs
         const encInput = new ort.Tensor('int64', BigInt64Array.from(midiTokens.map(BigInt)), [batchSize, seqLenEnc]);
@@ -79,17 +103,20 @@ export default class OfflineMBT {
         const { enc_hidden, enc_sin, enc_cos } = encFeats;
 
         // 3. Autoregressive Decoding Loop
-        let generated = [this.BOS_TOKEN_ID];
+        let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
+        const promptLen = generated.length;
+
         const startTime = Date.now();
-        const total = maxLen;
+        const total = maxNewLen;
         console.group(`Offline MBT Inference Progress: ${total} steps`); // Starts a group
-        for (let i = 0; i < maxLen; i++) {
+        for (let i = 0; i < maxNewLen; i++) {
             if ((i + 1) % Math.max(Math.round(total / 4), 8) === 0 || i === total - 1) { // Log every 5 steps to avoid lag
                 console.info(tqdm(i + 1, total, startTime));
             }
 
             const decInput = new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]);
-            const decMask = new ort.Tensor('bool', new Uint8Array(generated.length ** 2).fill(1), [batchSize, 1, generated.length, generated.length]); // dummy
+            // decMask is for placeholder only. ONNX complains about mask=None. Decoder has torch.SDPA handle is_causal for masking
+            const decMask = new ort.Tensor('bool', new Uint8Array(generated.length ** 2).fill(1), [batchSize, 1, generated.length, generated.length]);
 
             const decoderFeats = await this.decoderSession.run({
                 dec_input: decInput,
@@ -115,13 +142,21 @@ export default class OfflineMBT {
 
     private greedySelect(logits: ort.Tensor): number {
         const data = logits.data as Float32Array;
-        const len = data.length;
+        const dims = logits.dims; // e.g., [1, seq_len, vocab]
+
+        const batchSize = Number(dims[0]); // should b 1
+        const seqLen = Number(dims[1]);
+        const vocabSize = Number(dims[2]);
+
+        // We want the last token of the first batch
+        const lastTokenIdx = seqLen - 1;
+        const offset = lastTokenIdx * vocabSize;
 
         let maxIdx = 0;
-        let maxVal = data[0];
+        let maxVal = data[offset];
 
-        for (let i = 1; i < len; ++i) {
-            const val = data[i];
+        for (let i = 1; i < vocabSize; i++) {
+            const val = data[offset + i];
             if (val > maxVal) {
                 maxVal = val;
                 maxIdx = i;
@@ -163,7 +198,7 @@ export default class OfflineMBT {
         // 2. Decoding: logits sampling through teacher forcing 
         for (let i = 0; i < decTokens.length - 1; i++) {
             if ((i + 1) % Math.max(Math.round(total / 4), 8) === 0 || i === total - 1) { // Log every 5 steps to avoid lag
-                console.debug(tqdm(i + 1, total, startTime));
+                console.info(tqdm(i + 1, total, startTime));
             }
             const currentInput = decTokens.slice(0, i + 1);
             const decInput = new ort.Tensor('int64', BigInt64Array.from(currentInput.map(BigInt)), [batchSize, currentInput.length]);
@@ -198,6 +233,47 @@ export default class OfflineMBT {
             throw new Error(`Model accuracy test failed. High MSE: ${avgError}`);
         }
         console.info(`OfflineMBT passed decoder test. Average Logit MSE: ${avgError.toFixed(6)}`);
+    }
+
+    private async testHintedGeneration() {
+        // const t = await fetch(`${CKPT_DIR}/test_offline.json`).then((r) => r.json());
+        const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
+        console.debug('Starting Offline MBT Test...', t);
+
+        let totalError = 0;
+
+        const encTokens = t['input_enc'][0]
+        const decTokens = t['input_dec'][0]
+
+        const expectedLogits = t['logits'][0]
+
+        const batchSize = 1
+        const seqLenEnc = encTokens.length
+
+        const contextLen = 16 // N tokens, not n notes
+        const maxNotes = (encTokens.length - contextLen) / 2
+        const decContext = decTokens.slice(1, contextLen + 1) // Exclude bos token (will be appended in predict)
+
+        const predBeatTokens = await this.predict(encTokens, maxNotes, decContext)
+        // const predBeatTokens = await this.predict(encTokens, -1, decContext)
+        const actualPredTokens = predBeatTokens.slice(1 + contextLen)
+        const targetBeatTokens = decTokens.slice(contextLen + 1) // Careful about BOS token at the beginning
+        let matches = 0;
+        for (let i = 0; i < targetBeatTokens.length; i++) {
+            if (actualPredTokens[i] === targetBeatTokens[i]) {
+                matches++;
+            } else {
+                console.error(`Mismatch at index ${i}: Expected ${targetBeatTokens[i]}, got ${actualPredTokens[i]}`);
+            }
+        }
+        const accuracy = (matches / targetBeatTokens.length) * 100;
+        console.debug("pred beat tokens:", predBeatTokens)
+
+        console.debug(`OfflineMBT testHintedGeneration accuracy: ${accuracy.toFixed(2)}%`);
+        if (accuracy < 98) {
+            throw Error(`OfflineMBT testHintedGeneration failed with accuracy ${accuracy.toFixed(2)}`)
+        }
+        console.info("OfflineMBT Passed hinted generation test")
     }
 
     private async testSample() {

@@ -2,26 +2,51 @@
  * @author: Lynn Ye (created 2026/4/1)
  * @abstract Post process offline beat phase tracker outputs
  * 
+ * [UPDATE Apr.3]
+ * Very good. It seems that we do not need the offline interpolator any more.
+ * Just stream BeatPhastTransformer with some past context.
+ * 
+ * ======================================================================================================================================================
+ * 
  * Current Offline Interpolator relies a lot on heuristics!
  * 
  * Example failure cases and how to tune them:
  * 1. rolled chords (sometimes rolled chord from the next downbeat can have earliest onset before its previous note)
  *  - tune SEARCH_WINDOW (too large value will group beatpoints further away together at fast tempo, too small value will fail to consider rolled chords)
+ * 
+ * 
+ *************
+ * Algorithm *
+ *************
+ * Key Concepts:
+ * - BeatPoint objects are inherently noisy and unordered. (e.g. rolled chord)
+ * - BpPos objects are coherent and ordered (but can contain phase error)
+ *   - Computing BpPos phase error is non-trivial as we need to know each BpPos's meter (period)
+ * - BpMeasures contain grouped BpPos objects with interpolated meter
+ *   - This is ready to be converted to SturcturedNotes 
+ * 
+ * Offline mbt runs intermittently and outputs segments of partially overlapped beatpoints (possibly out of phase from each other) 
+ * - We need to merge them together each time and correct phase problem.
+ * - This can only be done after obtaining BpMeasures
  */
 
 
-
-import { assert } from 'console';
 import { RawMidiEvent } from '../types/types';
 
 const TIME_GAP_LIMIT = 3000; // maximum IOI for consecutive grouping of same tactus/tatum pairs (larger than this value means two different groups)
-const SEARCH_WINDOW = 50;   // look-ahead IOI for identical tactus/tatum
+const SEARCH_WINDOW = 150;   // look-ahead IOI for identical tactus/tatum
+
+function assert(condition: boolean, message: string | null = null): asserts condition {
+    if (!condition) {
+        throw new Error(`Assertion failed: ${message}`);
+    }
+}
 
 export interface BeatPoint { // For offline refinement
     timestamp: number; // MIDI clock
     tactus: number;    // 0, 1, 2, 3...
     tatum: number;     // Sub-division index
-    isAnchor: boolean; // True if this was a "isDbtGuide" or a high-confidence downbeat
+    isAnchor: boolean; // True if this is a downbeat by user foot tappping
     midiPtr: RawMidiEvent
 }
 
@@ -39,7 +64,7 @@ export interface BpPos {
 export interface BpMeasure {
     bpPositions: BpPos[];
     meter: [number, number]; // e.g., [4, 4]
-
+    nTactus: number
 }
 
 
@@ -59,7 +84,7 @@ const getMedian = (arr: number[], fallback = 0) => {
  * @param window 
  * @returns 
  */
-function sortBeatPoints(beatPoints: BeatPoint[], window: number = SEARCH_WINDOW): BeatPoint[] {
+function sortBeatPoints(beatPoints: BeatPoint[], window: number = SEARCH_WINDOW, maxTactus = 4): BeatPoint[] {
     return [...beatPoints].sort((a, b) => {
         const timeDiff = a.timestamp - b.timestamp;
 
@@ -71,7 +96,17 @@ function sortBeatPoints(beatPoints: BeatPoint[], window: number = SEARCH_WINDOW)
 
         // Within the search window, prioritize the logical musical grid
         if (a.tactus !== b.tactus) {
-            return a.tactus - b.tactus;
+            // calculate how many tactus have passed to travel from a to b. 
+            // If it is larger than 2, it does not make sense ->  60000/150 = 400 BPM!
+            // # As a safety guard, we consider jumps >= 3 - usually the case for 4/4 out of order
+            // # E.g. if the meter is 3/4 but we passed in 4/4 -> (2,0) and (0,0) will result in diff = 2, despite only one tactus passed
+            const diff = (b.tactus - a.tactus + maxTactus) % maxTactus;
+            if (diff > 2) {
+                return 1; // if maxTactus is 3, then -1%3 = 2 despite 2 -> 0 means only one tactus passed.
+            } else {
+                // Example: a=3, b=0 -> diff=(0-3 + n) % n. returns 0 or 1 for 4/4, 3/4. acceptable
+                return -1;
+            }
         }
         if (a.tatum !== b.tatum) {
             return a.tatum - b.tatum;
@@ -171,11 +206,11 @@ export function sliceIntoMeasures(bpPositions: BpPos[]): BpMeasure[] {
 
     // 1. Pre-calculate global median milliseconds per beat (msPB) for stability in sparse sections
     const beatGaps: number[] = [];
-    const anchors = bpPositions.filter(p => p.tatum === 0); // Compute tempo estimate on the tactus level
+    const tmpAnchors = bpPositions.filter(p => p.tatum === 0); // Compute tempo estimate on the tactus level
 
-    for (let i = 1; i < anchors.length; i++) {
-        const prev = anchors[i - 1];
-        const curr = anchors[i];
+    for (let i = 1; i < tmpAnchors.length; i++) {
+        const prev = tmpAnchors[i - 1];
+        const curr = tmpAnchors[i];
         // Only calculate within the same measure to avoid resets
         // and only use notes that fall exactly on a tactus (tatum 0)
         if (curr.tactus > prev.tactus && curr.tatum === 0 && prev.tatum === 0) {
@@ -223,7 +258,8 @@ export function sliceIntoMeasures(bpPositions: BpPos[]): BpMeasure[] {
 
             measures.push({
                 bpPositions: [...currentMeasurePos],
-                meter: [inferredUpper, 4] // 4 denominator is a place holder. can change later based on tatum distribution
+                meter: [inferredUpper, 4], // 4 denominator is a place holder. can change later based on tatum distribution
+                nTactus: inferredUpper,
             });
             currentMeasurePos = [];
         }
@@ -430,7 +466,8 @@ export function globalTactusToRestructuredMeasure(groups: BpMeasure[][]): BpMeas
                 if (currentMeasurePos.length > 0) {
                     result.push({
                         bpPositions: currentMeasurePos,
-                        meter: [...meter]
+                        meter: [...meter],
+                        nTactus: group[0].nTactus
                     });
                 }
                 currentMeasurePos = [];
@@ -459,26 +496,22 @@ export function globalTactusToRestructuredMeasure(groups: BpMeasure[][]): BpMeas
 
                 result.push({
                     bpPositions: currentMeasurePos,
-                    meter: [actualBeats, meter[1]]
+                    meter: [actualBeats, meter[1]],
+                    nTactus: actualBeats
                 });
             } else {
                 // If it's the very last measure of the song, 
                 // it's okay to leave it with the original meter even if incomplete.
                 result.push({
                     bpPositions: currentMeasurePos,
-                    meter: [...meter]
+                    meter: [...meter],
+                    nTactus: group[0].nTactus
                 });
             }
         }
     });
 
     return result;
-}
-
-
-
-export function reconcileMeasures(prevMeasures: BpMeasure[], currMeasures: BpMeasure[]) {
-
 }
 
 
@@ -502,21 +535,266 @@ export function precomputeBeatGrid(beatPoints: BeatPoint[]) {
  * @param measures 
  * @returns (segments of measures with the same meter)
  */
-export function calibrateGlobalPhase(measures: BpMeasure[]): BpMeasure[][] {
+export function calibrateGlobalPhase(measures: BpMeasure[]): BpMeasure[] {
     // 1. Group measures into segments of the same meter
     const segments = groupMeasures(measures)
 
     // 2. Process each segment
     const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
-    return processedSegments;
-    // return globalTactusToRestructuredMeasure(processedSegments)
+    return globalTactusToRestructuredMeasure(processedSegments)
+}
+
+
+
+/*************************************************************************
+ * V2 Impl. Algorithm design
+ * 1. Take in the entire predicted beat points and new beat points. 
+ * 2. Obtain BeatPos from both sides with a certain overlap percent.
+ * 3. Reconcile phase mismatch for the region bounded by anchor points.
+ * 4. Perform standard phase/meter inference for the rest of the two segments
+ *************************************************************************/
+
+/**
+ * Main Entry for the V2 Algorithm.
+ * @param past 
+ * @param curr 
+ */
+function reconcileBeatPhasePrediction(past: BpPos[], curr: BpPos[]) {
+    const [pastMatchIdx, currMatchEnd] = matchBpPos(past, curr)
+    // past BpPos should be a reversible transformation of corrected measures to BeatPoints <-> bpPos
+    const pastBpMeasures = calibrateGlobalPhase(refineMeter(sliceIntoMeasures(past))) // Work with calibrated clean measures
+    // curr BpPos may be noisy and that's fine
+    const currBpMeasures = calibrateGlobalPhase(refineMeter(sliceIntoMeasures(curr)))
+
+
+    // Create mapping from BpPos to precomuted meter
+    const pastPosToMeasure = new Map<BpPos, BpMeasure>();
+    pastBpMeasures.forEach(m => {
+        m.bpPositions.forEach(p => pastPosToMeasure.set(p, m));
+    });
+
+    const currPosToMeter = new Map<BpPos, BpMeasure>();
+    currBpMeasures.forEach(m => {
+        m.bpPositions.forEach(p => currPosToMeter.set(p, m));
+    });
+
+    const [leftAnchor, rightAnchor] = findNearestAnchors(pastPosToMeasure, currPosToMeter, past, curr, pastMatchIdx, currMatchEnd)
+
+    // Reconcile phase conflict for BpPos in between two Anchor points - update BpPos tactus with phase correction.
+    const reconciledBpPosList = reconcileAnchors(past, curr, pastPosToMeasure.get(leftAnchor.pos).nTactus, [pastMatchIdx, past.length - pastMatchIdx], leftAnchor, rightAnchor)
+    const finalMeasure = refineMeter(sliceIntoMeasures(reconciledBpPosList))
+    return finalMeasure
 }
 
 /**
- * Denoise beat phase prediction and return a metrical grid with meter info
- * @param beatPoints 
- * @returns 
+ * Reconciles the phase between two anchors.
+ * Logic:
+ * 1. Calculate shift needed to align Past to Curr.
+ * 2. If both are User anchors, we accept a "jump" (Rejection case).
+ * 3. Otherwise, we propagate the "trusted" phase.
  */
-export function computeBeatGridFromBeatPoints(beatPoints: BeatPoint[]) {
-    const measures = precomputeBeatGrid(beatPoints)
+function reconcileAnchors(
+    past: BpPos[],
+    curr: BpPos[],
+    nTactus: number,  // All BpPos in this zone are guaranteed same meter / same nTactus 
+    match: [number, number],
+    leftAnchor: AnchorResult,
+    rightAnchor: AnchorResult
+): BpPos[] {
+    const [pastMatchIdx, matchLen] = match;
+    // TODO @Bmois maybe instead of nnotes, choose the nearst beatpoint with tatum=0 to avoid tatum-level phase difference
+
+    // --- 1. Majority Vote for Phase Difference ---
+    const diffVotes = new Map<number, number>();
+    let tatumInconsistencyCount = 0;
+
+    for (let i = 0; i < matchLen; i++) {
+        const p = past[pastMatchIdx + i];
+        const c = curr[i];
+
+        // Sanity Check: Tatum should ideally be identical
+        if (p.tatum !== c.tatum) {
+            tatumInconsistencyCount++;
+        }
+
+        // Calculate modular diff: (New - Old + N) % N
+        const diff = (c.tactus - p.tactus + nTactus) % nTactus;
+        diffVotes.set(diff, (diffVotes.get(diff) || 0) + 1);
+    }
+
+    // Determine the "Winner" phase difference
+    const phaseDiff = [...diffVotes.entries()]
+        .sort((a, b) => b[1] - a[1])[0][0];
+
+    // --- 2. Debugging Logs ---
+    if (diffVotes.size > 1) {
+        console.warn(`[Phase Conflict] Inconsistent tactus shifts found in overlap:`,
+            Object.fromEntries(diffVotes));
+    }
+    if (tatumInconsistencyCount > 0) {
+        console.warn(`[Tatum Conflict] ${tatumInconsistencyCount}/${matchLen} points in overlap have different tatum values.`);
+    }
+
+    // --- 3. Priority Logic ---
+    // Both are User Anchors: Reject shift, accept the "jump"
+    if (leftAnchor.type === 'user' && rightAnchor.type === 'user' && phaseDiff !== 0) {
+        console.info("Conflict: Both sides have User Anchors. Preserving both as-is (Measure Jump).");
+        return [...past.slice(0, pastMatchIdx), ...curr];
+    }
+
+    // Right is User: Shift Past to match New
+    if (rightAnchor.type === 'user' && leftAnchor.type !== 'user') {
+        if (phaseDiff !== 0) {
+            console.info(`Prioritizing Right User Anchor: Shifting past by ${phaseDiff}`);
+            for (let i = leftAnchor.index; i < pastMatchIdx; i++) {
+                past[i].tactus = (past[i].tactus + phaseDiff) % nTactus;
+            }
+        }
+        return [...past.slice(0, pastMatchIdx), ...curr];
+    }
+
+    // Left is User or Default: Shift New to match Past
+    if (phaseDiff !== 0) {
+        console.info(`Prioritizing Left context/Anchor: Shifting new sequence by -${phaseDiff}`);
+        const negativeShift = (nTactus - phaseDiff) % nTactus;
+        for (let i = 0; i < curr.length; i++) {
+            curr[i].tactus = (curr[i].tactus + negativeShift) % nTactus;
+        }
+    }
+
+    // Stitch: Past leading-up-to-overlap + New (which now aligns with past)
+    return [...past.slice(0, pastMatchIdx), ...curr];
+}
+interface AnchorResult {
+    index: number;
+    pos: BpPos;
+    type: 'user' | 'meter' | 'default';
+}
+
+/**
+ * Find anchor points for conflict resolution
+ * @returns past index for leftAnchor, curr idx for rightAnchor
+ */
+export function findNearestAnchors(
+    pastPosToMeter: Map<BpPos, BpMeasure>,
+    currPosToMeter: Map<BpPos, BpMeasure>,
+    pastBpPos: BpPos[],
+    currBpPos: BpPos[],
+    matchPastIdx: number,
+    matchCurrIdx: number
+): AnchorResult[] {
+
+    // 1. Create Map: BpPos -> Meter
+    // This allows us to check for meter changes by looking at the parent measure's properties
+
+    // 2. Find Left Anchor (Search backwards in PAST)
+    let leftAnchor: AnchorResult = { index: 0, pos: pastBpPos[0], type: 'default' };
+
+    for (let i = matchPastIdx; i >= 0; i--) {
+        const p = pastBpPos[i];
+        const currentMeter = pastPosToMeter.get(p).meter;
+        const prevMeter = i > 0 ? pastPosToMeter.get(pastBpPos[i - 1]).meter : null;
+
+        // Condition A: User-defined anchor
+        const hasUserAnchor = p.beatpoints.some(bp => bp.isAnchor);
+
+        // Condition B: Meter change (Start of a new meter segment)
+        const isMeterChange = prevMeter && (
+            currentMeter![0] !== prevMeter[0] ||
+            currentMeter![1] !== prevMeter[1]
+        );
+
+        if (hasUserAnchor || isMeterChange) {
+            leftAnchor = {
+                index: i,
+                pos: p,
+                type: hasUserAnchor ? 'user' : 'meter'
+            };
+            break;
+        }
+    }
+
+    // 3. Find Right Anchor (Search forwards in CURR)
+    let rightAnchor: AnchorResult = {
+        index: currBpPos.length - 1,
+        pos: currBpPos[currBpPos.length - 1],
+        type: 'default'
+    };
+
+    for (let i = matchCurrIdx; i < currBpPos.length; i++) {
+        const c = currBpPos[i];
+        const currentMeter = currPosToMeter.get(c).meter;
+        const nextMeter = i < currBpPos.length - 1 ? currPosToMeter.get(currBpPos[i + 1]).meter : null;
+
+        const hasUserAnchor = c.beatpoints.some(bp => bp.isAnchor);
+
+        // Meter change detection for the Right (Next note starts a new meter)
+        const isMeterChange = nextMeter && (
+            currentMeter![0] !== nextMeter[0] ||
+            currentMeter![1] !== nextMeter[1]
+        );
+
+        if (hasUserAnchor || isMeterChange) {
+            rightAnchor = {
+                index: i,
+                pos: c,
+                type: hasUserAnchor ? 'user' : 'meter'
+            };
+            break;
+        }
+    }
+
+    return [leftAnchor, rightAnchor]
+}
+
+/**
+ * Finds the overlapping indices between the existing history and the new model output.
+ * @returns [startIdxPast, endIdxCurr] representing the bounds of the overlap.
+ */
+function matchBpPos(past: BpPos[], curr: BpPos[]): [number, number] | null {
+    if (past.length === 0 || curr.length === 0) return null;
+
+    // We search backwards from the end of 'past' to find the first note of 'curr'
+    // but within a reasonable time window to avoid matching notes from 5 minutes ago.
+    const firstCurr = curr[0];
+    const SEARCH_THRESHOLD = 2000; // 2 seconds
+
+    let pastMatchIdx = -1;
+    for (let i = past.length - 1; i >= 0; i--) {
+        const p = past[i];
+        const timeDiff = Math.abs(p.timestamp - firstCurr.timestamp);
+
+        // Match if: same time, same tatum
+        if (timeDiff < 50 && p.tatum === firstCurr.tatum) {
+            pastMatchIdx = i;
+            break;
+        }
+
+        if (firstCurr.timestamp - p.timestamp > SEARCH_THRESHOLD) break;
+    }
+
+    if (pastMatchIdx === -1) {
+        console.warn("matchBpPos but did not find a matching BpPos from the past")
+        return null
+    };
+
+    // Verify the sequence forward to find how far the overlap goes
+    let currMatchEnd = 0;
+    while (
+        pastMatchIdx + currMatchEnd < past.length &&
+        currMatchEnd < curr.length
+    ) {
+        const p = past[pastMatchIdx + currMatchEnd];
+        const c = curr[currMatchEnd];
+
+        // If the model changed the tatum, the "Matching Engine" fails 
+        // This triggers the "Rejection" case.
+        if (p.tatum !== c.tatum || Math.abs(p.timestamp - c.timestamp) > 50) {
+            console.debug("matchBpPos Triggered Rejection logic - tatum different!")
+            break;
+        }
+        currMatchEnd++;
+    }
+
+    return [pastMatchIdx, currMatchEnd];
 }
