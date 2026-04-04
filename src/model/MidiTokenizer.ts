@@ -147,6 +147,39 @@ export default class MultBPTokenizer {
     }
 
     /**
+     * Convert beat phase 2D array to list of 1D beat tokens
+     * @param beatPhase 
+     * @returns 
+     */
+    tokenizeBeat(beatPhase: number[][]) {
+        const tactusOffset = this.token_offset_map['tactus'];
+        const tatumOffset = this.token_offset_map['tatum'];
+
+        // We multiply by 2 because each beatPhase entry is a pair
+        const tokens: number[] = [];
+
+        for (let i = 0; i < beatPhase.length; i++) {
+            // Safety: Ensure we don't exceed the maximum allowed decoder sequence length
+            // (Leaving room for BOS/EOS which are added in the inference loop)
+            if (tokens.length + 2 > this.max_dec_length) {
+                console.warn("tokenizeBeat reached max dec length!", tokens.length + 2)
+                break
+            };
+
+            const [tactus, tatum] = beatPhase[i];
+
+            // 1. Map Tactus to global ID
+            const tactusToken = tactus + tactusOffset;
+
+            // 2. Map Tatum to global ID
+            const tatumToken = tatum + tatumOffset;
+
+            tokens.push(tactusToken, tatumToken);
+        }
+        return tokens;
+    }
+
+    /**
      * Decodes interleaved beat tokens into [Tactus, Tatum] pairs.
      * If invalid token predicted, set to -1. -> [-1, 12] for invalid tactus valid tatum
      * @param beatTokens 1D array of tokens (may includes BOS/EOS/PAD, though PAD should not appear)

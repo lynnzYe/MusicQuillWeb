@@ -798,3 +798,14 @@ function matchBpPos(past: BpPos[], curr: BpPos[]): [number, number] | null {
 
     return [pastMatchIdx, currMatchEnd];
 }
+
+/**
+ * Convert BeatPoints to clean measures
+ * @param BeatPoints 
+ */
+export function computeScore(BeatPoints: BeatPoint[]) {
+    const measures = precomputeBeatGrid(BeatPoints)
+    const segments = groupMeasures(measures)
+    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
+    return globalTactusToRestructuredMeasure(processedSegments)
+}

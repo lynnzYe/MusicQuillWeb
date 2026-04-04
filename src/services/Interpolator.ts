@@ -42,7 +42,7 @@ export class NaiveOnlineInterpolator extends OnlineInterpolator {
      * @returns quantized StructuredNote array
      */
     processBeat(beatTime: number, midiSegmentEvents: RawMidiEvent[]): IntpResult {
-        console.debug("midi segment looks like", midiSegmentEvents)
+        // console.debug("midi segment looks like", midiSegmentEvents)
         var retStructNotes: StructuredNote[] = []
         var retSnoteMap = new Map<string, StructuredNote>();
 
