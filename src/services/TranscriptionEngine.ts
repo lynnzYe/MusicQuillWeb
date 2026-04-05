@@ -1,5 +1,5 @@
 
-import { deprecate } from 'util';
+import { deprecate, getSystemErrorMap } from 'util';
 import { BEAT_THRES, DOWNBEAT_THRES } from '../model/OnlineMBT';
 import {
   RawMidiEvent,
@@ -17,7 +17,7 @@ import { NaiveOnlineInterpolator, OnlineBeatInterpolator, onlineBeatPointsToBPMe
 import { ModelRegistry } from './ModelRegistry';
 import { getMidiID, METER_TO_TACTUS, assert } from '../util/util';
 import { offlineBeatPointsToBPMeasures } from './OfflineInterpolator'
-
+import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore'
 
 export const emptyMeasure =
 {
@@ -62,7 +62,7 @@ export class TranscriptionEngine {
    * - For online mbt, we need to handle FN, build beat grid, quantize pos
    * - For offline mbt, we need to reconcile prediction results with current score
    ***********************************************************************************/
-  private onlineInterpolatorOld: OnlineInterpolator
+  private onlineInterpolatorOld?: OnlineInterpolator
   private onlineBeatInterpolator: OnlineBeatInterpolator
 
   /********************************************************************************
@@ -96,7 +96,7 @@ export class TranscriptionEngine {
    *****************************************************************************/
   constructor(modelRegistroy: ModelRegistry) {
     this.models = modelRegistroy
-    this.onlineInterpolatorOld = new NaiveOnlineInterpolator()
+    this.onlineInterpolatorOld = null  // new NaiveOnlineInterpolator()
     this.onlineBeatInterpolator = new OnlineBeatInterpolator()
     this.reset();
   }
@@ -135,7 +135,9 @@ export class TranscriptionEngine {
 
     // Add model (hidden state) reset here
     this.models.resetAll()
-    this.onlineInterpolatorOld.reset()
+
+    this.onlineBeatInterpolator.reset()
+    // this.onlineInterpolatorOld.reset()
   }
 
   async dispose() {
@@ -148,8 +150,16 @@ export class TranscriptionEngine {
    * - this.beatPoints contain beat labels from both online and offline MBT
    */
   private updateScore() {
+    // console.debug("score update!", this.beatPoints.slice(0, 10))
+    const startT = performance.now()
     const bpMeasures = beatPointsToMeasure(this.beatPoints)
-
+    const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures)
+    const score = measureToScoreState(scoreMeasures)
+    console.debug("score conversion took:", performance.now() - startT, 'ms')
+    postMessage({
+      type: "scoreUpdate",
+      scoreState: score
+    })
   }
 
   /**
@@ -177,9 +187,9 @@ export class TranscriptionEngine {
     if (event.type === 'on') {
       this.activeNotes.set(event.pitch, event);
 
-      /**************************************
-       * Online Transcription (high priority)
-       **************************************/
+      /*********************************************
+       * Online Transcription (fast, high priority)
+       *********************************************/
       // const processed = await this.onlineTranscriptionOld(event, predBeatProb, predDownbeatProb)
       const processed = await this.onlineTranscription(event, predBeatProb, predDownbeatProb)
       if (processed) {
@@ -187,7 +197,7 @@ export class TranscriptionEngine {
       }
 
       /**************************************
-       * Offline Transcription
+       * Offline Transcription (slower)
        **************************************/
       // State update - accumulate how many downbeats/notes elapsed since last update
       if (predDownbeatProb >= 0.5) {
@@ -241,18 +251,7 @@ export class TranscriptionEngine {
       this.beatPoints.push(...newBeatPoints)
 
       // call score update, which calls both offline beatpoints to measure and online points to measure -> seamlessly integrated 
-      throw Error("Not implemented")
-      // console.debug("add new Struct Note list:", intpResult.snotes)
-      // this.structuredNotes.push(...intpResult.snotes)
-      // intpResult.snoteMap.forEach((value, key) => {
-      //   this.structNoteMap.set(key, value);
-      // });
-
-      // this.processBlock(downbeatProb > DOWNBEAT_THRES);
-      postMessage({
-        type: "scoreUpdate",
-        scoreState: this.getScoreState()
-      })
+      this.updateScore()
       return true
     }
     return false
@@ -292,7 +291,7 @@ export class TranscriptionEngine {
     this.beatPoints.push(...newBeatPoints)
 
     // 4. Trigger score rerender
-    this.refineScore(this.beatPoints)
+    // this.refineScore(this.beatPoints)
 
     // 5. We need to worry about OnlineMBT's measure / meter, as updating the history changes both
     // - offlinePtr also points to the start of online mbt result
@@ -500,7 +499,7 @@ export class TranscriptionEngine {
     // If we detect a beat (>0.5 prob), we commit the current block of notes
     if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
       // console.debug("Beat predicted:", beatProb, downbeatProb)
-      const intpResult = this.onlineInterpolatorOld.processBeat(event.timestamp, this.currentBlockMidi)
+      const intpResult = this.onlineInterpolatorOld?.processBeat(event.timestamp, this.currentBlockMidi)
       // console.debug("add new Struct Note list:", intpResult.snotes)
       this.structuredNotes.push(...intpResult.snotes)
       intpResult.snoteMap.forEach((value, key) => {
@@ -516,26 +515,6 @@ export class TranscriptionEngine {
     }
     return false
   }
-}
-
-
-export function beatPointsToMeasure(beatPoints: BeatPoint[]): BpMeasure[] {
-  if (beatPoints.length == 0) { return [] }
-
-  // 1. divide beatpoints into online and offline beat points
-  const onlinePoints = beatPoints.filter(bp => bp.isOnline === true);
-  const offlinePoints = beatPoints.filter(bp => !bp.isOnline);
-
-  const onlineMeasures = onlineBeatPointsToBPMeasures(onlinePoints) // TODO @Bmois add cc guidance parsing here
-  const offlineMeasures = offlineBeatPointsToBPMeasures(offlinePoints)
-
-  return [...offlineMeasures, ...onlineMeasures] // Offline should precede as this is the old beat points
-}
-
-export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[]): Measure[] {
-  if (bpMeasures.length == 0) { return [] }
-
-  throw Error("Not implemented")
 }
 
 

@@ -120,7 +120,7 @@ export class OnlineBeatInterpolator {
             if (event.beatType != 'n') {
                 tatum = 0 // Make sure we never have tatum = 1 or something for on beat events
             }
-            const bpoint: BeatPoint = { timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true }
+            const bpoint: BeatPoint = { timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus }
 
             if (event.type === 'on') {
                 // append the new beatpoint - always corresponds to note on events

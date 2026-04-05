@@ -22,7 +22,7 @@ function tqdm(current: number, total: number, startTime: number) {
     const remaining = ((total - current) / (current / elapsed)).toFixed(1);
 
     return `|${"#".repeat(Math.floor(progress / 5))}${"-".repeat(20 - Math.floor(progress / 5))}| ` +
-        `${progress.toFixed(0)}% [${current}/${total}, ${itPerSec}it/s, etc: ${remaining}s]`;
+        `${progress.toFixed(0)}% [${current}/${total}, ${itPerSec}it/s, elapsed: ${elapsed}, etc: ${remaining}s]`;
 }
 
 export default class OfflineMBT {
