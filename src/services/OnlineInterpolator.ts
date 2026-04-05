@@ -74,6 +74,7 @@ export class OnlineBeatInterpolator {
         if (Math.abs(prevBeatTime - beatTime) < CHORD_THRES) {
             this.beatTimes.push(beatTime)
             if (midiSegmentEvents.some(e => e.beatType == 'db')) {
+                // console.debug("reset running tactus!!!!!")
                 this.runningTactusIdx = 0 // Reset tactus to account for downbeat
             }
             // This means consecutive beat/downbeat predicted. The note must have tatum=0, tactus=last input (though may get overriden by downbeat logic)
@@ -93,6 +94,8 @@ export class OnlineBeatInterpolator {
         // - reaching this logic means that current segment contain notes tatum != 0, requires interpolation/quantization
         const sortedMIDI = [...midiSegmentEvents].sort((a, b) => a.timestamp - b.timestamp);
         const beatGrid = this.buildBeatGrid(prevBeatTime, beatTime);
+
+        // console.debug("Running tactus:", this.runningTactusIdx, 'global:', this._globalTactus)
 
         // 3. Loop through each event to quantize the beat
         for (const event of sortedMIDI) {
@@ -121,7 +124,6 @@ export class OnlineBeatInterpolator {
                 tatum = 0 // Make sure we never have tatum = 1 or something for on beat events
             }
             const bpoint: BeatPoint = { timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus }
-
             if (event.type === 'on') {
                 // append the new beatpoint - always corresponds to note on events
                 bpointList.push(bpoint)
@@ -130,7 +132,9 @@ export class OnlineBeatInterpolator {
                 this.handleNoteOff(event, bpoint)
             }
         }
-        const tactusIncrement = bpointList.length >= 1 ? bpointList.at(-1).tactus : 0
+        // console.debug("====Running tactus", this.runningTactusIdx, this._globalTactus)
+        const tactusIncrement = bpointList.length >= 1 ? bpointList.at(-1).tactus - this.runningTactusIdx : 0
+        assert(tactusIncrement <= 1, 'beat online interpolator tactus increment can only be 1')
         this.runningTactusIdx += tactusIncrement
         this._globalTactus += tactusIncrement
 
@@ -197,60 +201,104 @@ function sliceMeasureOnline(beatPosList: BpPos[]): BpMeasure[] {
     boundaryIndices.push(beatPosList.length); // Add a "virtual" boundary at the end to close the last segment
 
     let lastMeter: [number, number] = [4, 4]; // Default starting meter
-
+    // console.debug("Boundary indices:", boundaryIndices)
     for (let b = 0; b < boundaryIndices.length - 1; b++) {
         const start = boundaryIndices[b];
         const end = boundaryIndices[b + 1];
         const segment = beatPosList.slice(start, end);
         const isLast = (b === boundaryIndices.length - 2);
-
         processSegment(segment, isLast);
     }
+    console.debug("Grouped beatpos:", beatPosList)
 
     /**
      * Internal helper to process a group of BpPos into one or more BpMeasures
      */
     function processSegment(segment: BpPos[], isLast: boolean = false) {
-        const maxTactus = segment.at(-1).tactus + 1; // tactus starts from 0
+        if (segment.length === 0) return;
 
-        // Case A: Short/Standard segment (likely a single measure)
-        if (maxTactus <= 4) {
-            const meterType = inferMeterType(segment)
-            const multiplier = meterType == 8 ? 3 : 1
-            const nTactus = isLast ? lastMeter[0] : maxTactus
+        // 1. Initial metadata for the whole segment
+        const segmentStartTactus = segment[0].tactus;
+        const maxTactusInSegment = (segment.at(-1).tactus - segmentStartTactus) + 1;
+        const meterType = inferMeterType(segment);
+        const multiplier = meterType === 8 ? 3 : 1;
+
+        // 2. Logic to determine slicing behavior
+        // If segment is short (<=4), it defines the meter. (support 2/4~4/4)
+        // If segment is long (>4), we use the last known meter to slice it.
+        let remaining = [...segment];
+
+        // Case A: The segment itself defines a new standard meter
+        if (maxTactusInSegment <= 4 && !isLast) {
+            const nTactus = maxTactusInSegment;
             const meter: [number, number] = [nTactus * multiplier, meterType];
+
+            // Clean and Push
+            normalizeTactus(remaining, segmentStartTactus);
             measures.push({
-                bpPositions: segment,
+                bpPositions: remaining,
                 meter: meter,
-                nTactus: nTactus
+                nTactus: nTactus,
+                _isOnline: true,
             });
-            lastMeter = meter;
+
+            lastMeter = meter; // UPDATE the global state for future segments
+            return;
         }
 
-        // Case B: Long segment (Missing downbeats / Large tactus)
-        else {
-            const preferredN = lastMeter[0]; // e.g., 4 from [4, 4]
-            const meterType = inferMeterType(segment)
-            const multiplier = meterType == 8 ? 3 : 1
-            let remaining = [...segment];
+        // Case B: Long segment or Last segment (Requires slicing)
+        while (remaining.length > 0) {
+            const currentBaseTactus = remaining[0].tactus;
+            const preferredNTactus = lastMeter[0] / multiplier;
 
-            while (remaining.length > 0) {
-                // Take the preferred length if possible, otherwise take the remainder
-                const nTactus = (remaining.length >= preferredN || isLast) ? preferredN : remaining.length;
-                const chunk = remaining.splice(0, nTactus);
-
-                const meter: [number, number] = [nTactus * multiplier, meterType];
-                measures.push({
-                    bpPositions: chunk,
-                    meter: meter,
-                    nTactus: nTactus
-                });
-                // We keep lastMeter updated, but stay with the "anchor" meter for slicing
+            // Find boundary for the next slice
+            let splitIdx = 0;
+            while (splitIdx < remaining.length) {
+                const relativeTactus = remaining[splitIdx].tactus - currentBaseTactus;
+                if (relativeTactus < preferredNTactus) {
+                    splitIdx++;
+                } else {
+                    break;
+                }
             }
+
+            const chunk = remaining.splice(0, splitIdx);
+
+            // Determine nTactus: 
+            // If it's a full slice, use preferredNTactus. 
+            // If it's the remainder of a segment, use the actual count.
+            const actualNTactus = Math.max(...chunk.map(p => p.tactus - currentBaseTactus)) + 1;
+
+            // Final length check: if we are slicing a long segment, 
+            // the intermediate measures should usually be the preferred length
+            const measureLen = (remaining.length > 0) ? preferredNTactus : actualNTactus;
+
+            normalizeTactus(chunk, currentBaseTactus);
+
+            const meter: [number, number] = [measureLen * multiplier, meterType];
+            measures.push({
+                bpPositions: chunk,
+                meter: meter,
+                nTactus: measureLen
+            });
+
+            // Note: We don't necessarily update lastMeter here if it's just a "leftover" slice,
+            // unless you want the next segment to inherit the truncated length.
         }
     }
 
     return measures;
+}
+
+
+function normalizeTactus(chunk: BpPos[], offset: number) {
+    chunk.forEach(pos => {
+        pos.tactus -= offset;
+        if (pos._globalTactus !== undefined) pos._globalTactus -= offset;
+        // pos.beatpoints.forEach(bp => {
+        //     bp.tactus -= offset;
+        // });
+    });
 }
 
 export function updateBeatPointDownbeatTactus(beatpoints: BeatPoint[], dbtGuideTime: number[] | null) {

@@ -41,15 +41,15 @@ export class ModelRegistry {
         /****************************
          * Init Offline Beat Tracker
          ****************************/
-        this.bpTracker = new OfflineMBT();
-        try {
-            await this.bpTracker.init();
-            modelStats.push({ name: 'OfflineMBT', passedTest: true })
-        } catch (err) {
-            console.debug("offline mbt err", err)
-            modelStats.push({ name: 'OfflineMBT', passedTest: false })
-            this.loaded = false
-        }
+        // this.bpTracker = new OfflineMBT();
+        // try {
+        //     await this.bpTracker.init();
+        //     modelStats.push({ name: 'OfflineMBT', passedTest: true })
+        // } catch (err) {
+        //     console.debug("offline mbt err", err)
+        //     modelStats.push({ name: 'OfflineMBT', passedTest: false })
+        //     this.loaded = false
+        // }
 
         return modelStats
     }

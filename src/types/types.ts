@@ -66,7 +66,7 @@ export interface ModelStatus {
 
 export interface BeatPoint { // For offline refinement
   timestamp: number; // MIDI clock
-  tactus: number;    // 0, 1, 2, 3...
+  tactus: number;    // 0, 1, 2, 3...  For online MBT, this is temporary. Always prefer BpPos's tactus information
   tatum: number;     // Sub-division index
   isAnchor: boolean; // True if this is a downbeat by user foot tappping
   midiPtr: RawMidiEvent
@@ -92,4 +92,6 @@ export interface BpMeasure {
   bpPositions: BpPos[];
   meter: [number, number]; // e.g., [4, 4]
   nTactus: number
+
+  _isOnline?: boolean
 }

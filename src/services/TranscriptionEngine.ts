@@ -152,10 +152,12 @@ export class TranscriptionEngine {
   private updateScore() {
     // console.debug("score update!", this.beatPoints.slice(0, 10))
     const startT = performance.now()
+    // console.debug("check beatpoints:", structuredClone(this.beatPoints))
     const bpMeasures = beatPointsToMeasure(this.beatPoints)
     const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures)
     const score = measureToScoreState(scoreMeasures)
-    console.debug("score conversion took:", performance.now() - startT, 'ms')
+    // console.debug("score conversion took:", performance.now() - startT, 'ms')
+    console.debug("score:", score)
     postMessage({
       type: "scoreUpdate",
       scoreState: score

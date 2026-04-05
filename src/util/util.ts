@@ -14,6 +14,14 @@ export const METER_TO_TACTUS: Record<number, Record<number, number>> = {
     16: { 6: 2, 8: 2, 9: 3, 12: 4, 16: 4, 24: 4 }
 };
 
+export const ONLINE_METER_TO_TACTUS: Record<number, Record<number, number>> = {
+    // Decreased resolution to alleviate Online MBT octave error
+    2: { 1: 1, 2: 2, 3: 3, 4: 4 },
+    4: { 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 2, 8: 4 },
+    8: { 3: 1, 4: 2, 5: 5, 6: 2, 8: 4, 9: 3, 12: 4 },
+    16: { 6: 2, 8: 2, 9: 3, 12: 4, 16: 4, 24: 4 }
+};
+
 export function assert(condition: boolean, message: string | null = null): asserts condition {
     if (!condition) {
         throw new Error(`Assertion failed: ${message}`);
