@@ -6,14 +6,17 @@ import {
   Measure,
   StructuredNote,
   ScoreState,
-  ModelStatus
+  ModelStatus,
+  BeatPoint,
+  BpMeasure,
+  BpPos
 } from '../types/types';
 import { MAX_QUARTER_MEASURE } from '../types/music'
 
-import { NaiveOnlineInterpolator, OnlineInterpolator } from './Interpolator';
+import { NaiveOnlineInterpolator, OnlineBeatInterpolator, onlineBeatPointsToBPMeasures, OnlineInterpolator } from './OnlineInterpolator';
 import { ModelRegistry } from './ModelRegistry';
-import { getMidiID } from '../util/util';
-import { accumulateSegmentPhase, BeatPoint, computeScore, createBeatPoints, globalTactusToRestructuredMeasure, groupMeasures, precomputeBeatGrid } from './OfflineInterpolator'
+import { getMidiID, METER_TO_TACTUS, assert } from '../util/util';
+import { offlineBeatPointsToBPMeasures } from './OfflineInterpolator'
 
 
 export const emptyMeasure =
@@ -59,7 +62,8 @@ export class TranscriptionEngine {
    * - For online mbt, we need to handle FN, build beat grid, quantize pos
    * - For offline mbt, we need to reconcile prediction results with current score
    ***********************************************************************************/
-  private onlineInterpolator: OnlineInterpolator
+  private onlineInterpolatorOld: OnlineInterpolator
+  private onlineBeatInterpolator: OnlineBeatInterpolator
 
   /********************************************************************************
    * Auxiliary states
@@ -67,6 +71,9 @@ export class TranscriptionEngine {
    * - Remember to reset them in this.reset()
    *******************************************************************************/
   private rawEvents: RawMidiEvent[] = []; // All performed raw midi events
+
+  // Beat tracking states
+  private beatPoints: BeatPoint[] = [] // Stores past beat phase prediction results for continuous update
 
   // Online MBT specific auxiliary states
   private activeNotes: Map<number, RawMidiEvent> = new Map();
@@ -79,7 +86,9 @@ export class TranscriptionEngine {
   private pendingDownbeatCount = 0; // number of downbeats elapsed since last offline refinement
   private pendingNoteCount = 0; // number of note-on events elapsed since last offline refinement
   private offlinePtr = 0; // Points to the idx of last midi event updated by offline refinement
-  private pastBeatPoints: BeatPoint[] = [] // Stores past beat phase prediction results for continuous update
+
+  private offCurrMeter = [4, 4] // resolve conflict with meter from online inference (supposed to be less constrained, tactus-based)
+  private offCurrMeasure = 0 // resolve measure number conflict with online inference results
 
 
   /*****************************************************************************
@@ -87,7 +96,8 @@ export class TranscriptionEngine {
    *****************************************************************************/
   constructor(modelRegistroy: ModelRegistry) {
     this.models = modelRegistroy
-    this.onlineInterpolator = new NaiveOnlineInterpolator()
+    this.onlineInterpolatorOld = new NaiveOnlineInterpolator()
+    this.onlineBeatInterpolator = new OnlineBeatInterpolator()
     this.reset();
   }
 
@@ -118,15 +128,28 @@ export class TranscriptionEngine {
     this.offlinePtr = 0
     this.pendingNoteCount = 0
     this.pendingDownbeatCount = 0
-    this.pastBeatPoints = []
+    this.beatPoints = []
+
+    this.offCurrMeter = [4, 4]
+    this.offCurrMeasure = 0
 
     // Add model (hidden state) reset here
     this.models.resetAll()
-    this.onlineInterpolator.reset()
+    this.onlineInterpolatorOld.reset()
   }
 
   async dispose() {
     await this.models.disposeAll()
+  }
+
+  /**
+   * Function to convert beatpoints to StructuredNote[], and finally trigger a score repaint
+   * - we work with "BeatPoints", one-to-one mapped with each note-on event. 
+   * - this.beatPoints contain beat labels from both online and offline MBT
+   */
+  private updateScore() {
+    const bpMeasures = beatPointsToMeasure(this.beatPoints)
+
   }
 
   /**
@@ -157,6 +180,7 @@ export class TranscriptionEngine {
       /**************************************
        * Online Transcription (high priority)
        **************************************/
+      // const processed = await this.onlineTranscriptionOld(event, predBeatProb, predDownbeatProb)
       const processed = await this.onlineTranscription(event, predBeatProb, predDownbeatProb)
       if (processed) {
         this.currentBlockMidi = []
@@ -190,11 +214,12 @@ export class TranscriptionEngine {
   }
 
   /**
-   * Online MBT for online transcription.
-   * @param event 
-   * @param predBeatProb 
-   * @param predDownbeatProb 
-   */
+     * Online MBT for online transcription.
+     * V1: it couples score note creation with beat interpolation and hence complicates the logic when trying to integrate offline transcription.
+     * @param event 
+     * @param predBeatProb 
+     * @param predDownbeatProb 
+     */
   async onlineTranscription(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
     // Inference for beat tracking
     let [beatProb, downbeatProb] = [0, 0]
@@ -212,13 +237,16 @@ export class TranscriptionEngine {
 
     // If we detect a beat (>0.5 prob), we commit the current block of notes
     if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
-      // console.debug("Beat predicted:", beatProb, downbeatProb)
-      const intpResult = this.onlineInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
+      const newBeatPoints = this.onlineBeatInterpolator.processBeat(event.timestamp, this.currentBlockMidi)
+      this.beatPoints.push(...newBeatPoints)
+
+      // call score update, which calls both offline beatpoints to measure and online points to measure -> seamlessly integrated 
+      throw Error("Not implemented")
       // console.debug("add new Struct Note list:", intpResult.snotes)
-      this.structuredNotes.push(...intpResult.snotes)
-      intpResult.snoteMap.forEach((value, key) => {
-        this.structNoteMap.set(key, value);
-      });
+      // this.structuredNotes.push(...intpResult.snotes)
+      // intpResult.snoteMap.forEach((value, key) => {
+      //   this.structNoteMap.set(key, value);
+      // });
 
       // this.processBlock(downbeatProb > DOWNBEAT_THRES);
       postMessage({
@@ -247,26 +275,32 @@ export class TranscriptionEngine {
     // case 0: len = ptr - 0 = ptr
     // case ptr - ctx_len: len = ptr - (ptr - ctx_len) = ctx_len
     const nNoteContext = Math.min(OFFLINE_CTX_MAX_LEN, this.offlinePtr)
-    if (this.pastBeatPoints.length != this.offlinePtr) {
-      console.warn("pastBeatpoint length != offlinePtr", this.pastBeatPoints.length, this.offlinePtr)
+    if (this.beatPoints.length != this.offlinePtr) {
+      console.warn("pastBeatpoint length != offlinePtr", this.beatPoints.length, this.offlinePtr)
     }
 
     // Find a segment from past beat predictions as context to the model
-    const beatPointStart = Math.max(0, this.pastBeatPoints.length - nNoteContext)
-    const pastBpTokens = this.bPointToTokens(this.pastBeatPoints.slice(beatPointStart))
+    const beatPointStart = Math.max(0, this.beatPoints.length - nNoteContext)
+    const pastBpTokens = this.bPointToTokens(this.beatPoints.slice(beatPointStart))
 
-    // 2. Perform beat phase tracking
-    const beatPhase = await this.trackBeatPhase(midiSeq, pastBpTokens)
+    // 2. Perform beat phase tracking (abandon the last n notes to obtain a more accurate estimation)
+    let beatPhase = await this.trackBeatPhase(midiSeq, pastBpTokens)
+    beatPhase = beatPhase.slice(0, Math.max(0, beatPhase.length - LOOKAHEAD_NOTE_COUNT))
 
     // 3. Update state
     const newBeatPoints = this.beatPhaseToBeatPoints(midiSeq, beatPhase)
-    this.pastBeatPoints.push(...newBeatPoints.slice(0, Math.max(0, newBeatPoints.length - LOOKAHEAD_NOTE_COUNT)))
+    this.beatPoints.push(...newBeatPoints)
 
     // 4. Trigger score rerender
-    this.refineScore(this.pastBeatPoints)
+    this.refineScore(this.beatPoints)
+
+    // 5. We need to worry about OnlineMBT's measure / meter, as updating the history changes both
+    // - offlinePtr also points to the start of online mbt result
+    // - for simplicity, we can just cut short and start a new measure fitting online MBT's logic.
+    // - but we will need to worry about meter change -> OnlineMBT's duration should be in the unit of nearest offline meter
 
 
-    this.offlinePtr += beatPhase.length - LOOKAHEAD_NOTE_COUNT
+    this.offlinePtr += beatPhase.length
     // this.pendingDownbeatCount = 0 this.pendingNoteCount = 0 handled output of offlineTranscription
     throw Error("NotImplemented")
   }
@@ -279,10 +313,44 @@ export class TranscriptionEngine {
    * @param endIdx 
    */
   refineScore(beatPoints: BeatPoint[]) {
-    const measures = computeScore(beatPoints)
+    // 1. Group BeatPoints into measures and positions
+    const bpMeasures: BpMeasure[] = offlineBeatPointsToBPMeasures(beatPoints);
 
-    // For each measure's beat pos's beat point, update this.structNoteMap - note positions
-    throw Error("Not implemented")
+    bpMeasures.forEach((measure, measureIdx) => {
+      const [num, den] = measure.meter;
+
+      // Determine how many beats (in the meter's unit) are in a single Tactus
+      const tactusCount = METER_TO_TACTUS[den]?.[num] ?? 1;
+      const nBeatsPerTactus = num / tactusCount;
+      assert(nBeatsPerTactus % 2 == 0, 'nBeatsPerTactus must be an integer')
+
+      // Scale factor to turn meter units (e.g., 8ths or 16ths) into Quarters
+      const quartersPerBeat = 4 / den;
+
+      measure.bpPositions.forEach((pos) => {
+        // Calculate rhythmic position within the measure in quarter notes
+        // Formula: (Tactus Index + Fractional Tatum) * Beats/Tactus * Quarter/Beat
+        const tatumOffset = pos.tatum / 24.0;
+        const onsetInQuarters = (pos.tactus + tatumOffset) * nBeatsPerTactus * quartersPerBeat;
+
+        // Update every note associated with this rhythmic position
+        pos.beatpoints.forEach((bp) => {
+          const midiId = getMidiID(bp.midiPtr);
+          const structNote = this.structNoteMap.get(midiId);
+
+          if (structNote) {
+            structNote.measure = measureIdx; // 0-indexed measure number
+            structNote.onset = onsetInQuarters;
+            structNote.offlineFix = true;
+            structNote.bpPoint = bp; // Link back to the source prediction
+          } else {
+            console.warn(`StructuredNote not found for MIDI ID: ${midiId}`);
+          }
+        });
+      });
+    });
+
+    console.info(`Score refinement complete for ${bpMeasures.length} measures.`);
   }
 
 
@@ -406,7 +474,71 @@ export class TranscriptionEngine {
   getRawHistory() {
     return this.rawEvents;
   }
+
+  /**
+   * Online MBT for online transcription.
+   * V1: it couples score note creation with beat interpolation and hence complicates the logic when trying to integrate offline transcription.
+   * @param event 
+   * @param predBeatProb 
+   * @param predDownbeatProb 
+   */
+  async onlineTranscriptionOld(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+    // Inference for beat tracking
+    let [beatProb, downbeatProb] = [0, 0]
+    if (predBeatProb == null || predDownbeatProb == null) {
+      console.info("Running internal beat tracking");
+      [beatProb, downbeatProb] = await this.trackBeat(event);
+    } else {
+      [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
+    }
+    // console.debug("Bdb Prob:", beatProb, downbeatProb, 'event:', event)
+    event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n'
+    // console.debug(this.models.beatTracker, this.models.handSeparator)
+    event.handType = this.predictHandType(event)
+    // console.debug("Beat prob:", beatProb, downbeatProb)
+
+    // If we detect a beat (>0.5 prob), we commit the current block of notes
+    if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
+      // console.debug("Beat predicted:", beatProb, downbeatProb)
+      const intpResult = this.onlineInterpolatorOld.processBeat(event.timestamp, this.currentBlockMidi)
+      // console.debug("add new Struct Note list:", intpResult.snotes)
+      this.structuredNotes.push(...intpResult.snotes)
+      intpResult.snoteMap.forEach((value, key) => {
+        this.structNoteMap.set(key, value);
+      });
+
+      // this.processBlock(downbeatProb > DOWNBEAT_THRES);
+      postMessage({
+        type: "scoreUpdate",
+        scoreState: this.getScoreState()
+      })
+      return true
+    }
+    return false
+  }
 }
+
+
+export function beatPointsToMeasure(beatPoints: BeatPoint[]): BpMeasure[] {
+  if (beatPoints.length == 0) { return [] }
+
+  // 1. divide beatpoints into online and offline beat points
+  const onlinePoints = beatPoints.filter(bp => bp.isOnline === true);
+  const offlinePoints = beatPoints.filter(bp => !bp.isOnline);
+
+  const onlineMeasures = onlineBeatPointsToBPMeasures(onlinePoints) // TODO @Bmois add cc guidance parsing here
+  const offlineMeasures = offlineBeatPointsToBPMeasures(offlinePoints)
+
+  return [...offlineMeasures, ...onlineMeasures] // Offline should precede as this is the old beat points
+}
+
+export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[]): Measure[] {
+  if (bpMeasures.length == 0) { return [] }
+
+  throw Error("Not implemented")
+}
+
+
 
 
 /**

@@ -31,41 +31,11 @@
  */
 
 
-import { RawMidiEvent } from '../types/types';
+import { RawMidiEvent, BeatPoint, BpMeasure, BpPos } from '../types/types';
+import { assert } from '../util/util'
 
 const TIME_GAP_LIMIT = 3000; // maximum IOI for consecutive grouping of same tactus/tatum pairs (larger than this value means two different groups)
 const SEARCH_WINDOW = 150;   // look-ahead IOI for identical tactus/tatum
-
-function assert(condition: boolean, message: string | null = null): asserts condition {
-    if (!condition) {
-        throw new Error(`Assertion failed: ${message}`);
-    }
-}
-
-export interface BeatPoint { // For offline refinement
-    timestamp: number; // MIDI clock
-    tactus: number;    // 0, 1, 2, 3...
-    tatum: number;     // Sub-division index
-    isAnchor: boolean; // True if this is a downbeat by user foot tappping
-    midiPtr: RawMidiEvent
-}
-
-export interface BpPos {
-    tactus: number;
-    tatum: number;
-    beatpoints: BeatPoint[];
-    timestamp: number; // The "ideal" grid time (median of group)
-    isAnchor: boolean;
-
-    // Auxiliary tmp variables:
-    _globalTactus?: number;
-}
-
-export interface BpMeasure {
-    bpPositions: BpPos[];
-    meter: [number, number]; // e.g., [4, 4]
-    nTactus: number
-}
 
 
 const getMedian = (arr: number[], fallback = 0) => {
@@ -265,6 +235,30 @@ export function sliceIntoMeasures(bpPositions: BpPos[]): BpMeasure[] {
         }
     }
     return measures
+}
+
+export function inferMeterType(bpPosList: BpPos[]): number {
+    let simpleVotes = 0;
+    let compoundVotes = 0;
+
+    for (const pos of bpPosList) {
+        const t = pos.tatum;
+        if (t === 0) continue; // Downbeat is neutral
+
+        // Heuristic: Check for multiples of 8 (compound) vs 6 (simple)
+        // Note: 24 is the LCM, so 12 is shared. We look for the 'uniquely' identifying ones.
+        const isCompoundAligned = (t % 8 === 0);  // This can fail when mostly syncopations - 2 bins a unit (24/3=8/2=4/2=2)
+        const isSimpleAligned = (t % 3 === 0 && t != 12); // the crucial difference from compound meter - 3 bins a unit (24/2=12/2=6/2=3)
+
+        if (isCompoundAligned && !isSimpleAligned) compoundVotes += 3; // TOOD @Bmois this weight is tunable (2 slots for compound)
+        if (isSimpleAligned && !isCompoundAligned) simpleVotes += 1; // Compound hit rarer than simple hit (6 slots for simple)
+    }
+    const isCompound = compoundVotes > simpleVotes; // Prefer simple meter if draw
+    if (isCompound) {
+        return 8
+    } else {
+        return 4
+    }
 }
 
 /**
@@ -801,11 +795,11 @@ function matchBpPos(past: BpPos[], curr: BpPos[]): [number, number] | null {
 
 /**
  * Convert BeatPoints to clean measures
- * @param BeatPoints 
+ * @param beatPoints 
  */
-export function computeScore(BeatPoints: BeatPoint[]) {
-    const measures = precomputeBeatGrid(BeatPoints)
+export function offlineBeatPointsToBPMeasures(beatPoints: BeatPoint[]): BpMeasure[] {
+    const measures = precomputeBeatGrid(beatPoints)
     const segments = groupMeasures(measures)
-    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
+    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment)); // now only one anchor is used.
     return globalTactusToRestructuredMeasure(processedSegments)
 }

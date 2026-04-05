@@ -1,10 +1,8 @@
 import { expect, test } from 'vitest'
-import { RawMidiEvent } from '../types/types'
+import { RawMidiEvent, BeatPoint, BpMeasure, BpPos } from '../types/types'
 import { exampleMidiSeq } from './testTokenizer.test'
 
-import { BeatPoint, computeBpPosFromBeatPoints, sliceIntoMeasures, refineMeter, precomputeBeatGrid, groupMeasures, accumulateSegmentPhase, globalTactusToRestructuredMeasure } from '../services/OfflineInterpolator'
-import { Beaker } from 'lucide-react'
-import { exp } from '@tensorflow/tfjs'
+import { computeBpPosFromBeatPoints, sliceIntoMeasures, refineMeter, precomputeBeatGrid, groupMeasures, accumulateSegmentPhase, globalTactusToRestructuredMeasure } from '../services/OfflineInterpolator'
 
 const bpoints: BeatPoint[] = [
     { timestamp: 2049.13926125, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[0] },
