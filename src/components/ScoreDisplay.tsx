@@ -8,6 +8,7 @@ import React, { useEffect, useRef, useState } from "react";
 interface ScoreDisplayProps {
   xml: string;
 }
+const OSMD_THROTTLE_UPDATE_MS = 150;
 
 const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -17,6 +18,8 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
   const pendingXmlRef = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const throttleRef = useRef<number | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -99,6 +102,14 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
     };
   }, []);
 
+  const isNearBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return false;
+
+    const threshold = 120; // px
+    return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+  };
+
   const performRender = async (content: string) => {
     if (!osmdRef.current || isRenderingRef.current) {
       pendingXmlRef.current = content;
@@ -112,11 +123,19 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
         !content.includes("</score-partwise>")
       )
         return;
+      const shouldAutoScroll = isNearBottom();
 
+      osmdRef.current.clear(); // address Too many active WebGL contexts. Oldest context will be lost.
       await osmdRef.current.load(content);
       // Zoom factor: Lower zoom gives more space for the wide measures we are creating
       osmdRef.current.zoom = 0.75;
       osmdRef.current.render();
+      requestAnimationFrame(() => {
+        const el = scrollRef.current;
+        if (!el || !shouldAutoScroll) return;
+
+        el.scrollTop = el.scrollHeight;
+      });
       setError(null);
     } catch (err) {
       console.debug("Score update suppressed:", err);
@@ -143,7 +162,7 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
 
     throttleRef.current = window.setTimeout(() => {
       updateScore(xml);
-    }, 150); // try 150ms
+    }, OSMD_THROTTLE_UPDATE_MS);
 
     return () => {
       if (throttleRef.current) {
@@ -183,7 +202,10 @@ const ScoreDisplay: React.FC<ScoreDisplayProps> = ({ xml }) => {
           )}
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto p-8 custom-scrollbar bg-white">
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-y-auto p-8 custom-scrollbar bg-white"
+      >
         <div ref={containerRef} className="w-full mx-auto" />
       </div>
     </div>

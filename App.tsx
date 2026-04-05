@@ -44,7 +44,7 @@ const App: React.FC = () => {
   const [selectedInput, setSelectedInput] = useState<string>("");
   const [selectedOutput, setSelectedOutput] = useState<string>("local");
   const [playBeat, setPlayBeat] = useState<boolean>(true);
-  const worker = useRef<Worker>();
+  const worker = useRef<Worker>(null);
 
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
   const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
@@ -91,6 +91,9 @@ const App: React.FC = () => {
   }, [playBeat]);
 
   useEffect(() => {
+    if (worker.current == null) {
+      return;
+    }
     worker.current.onmessage = (e) => {
       if (e.data.type === "scoreUpdate") {
         const generatedXml = convertScoreToMusicXML(e.data.scoreState);
@@ -168,7 +171,7 @@ const App: React.FC = () => {
 
     initMidi();
 
-    const callback = (status, d1, d2) => {
+    const callback = (status: number, d1: number, d2: number) => {
       const type = status & 0xf0;
       if (type === 0x90 && d2 > 0) {
         noteOnRef.current(d1, d2);
@@ -312,7 +315,7 @@ const App: React.FC = () => {
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
       const now = performance.now();
-      const event = {
+      const event: RawMidiEvent = {
         pitch: inputPitch,
         velocity: velocity,
         timestamp: now,
