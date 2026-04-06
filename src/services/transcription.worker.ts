@@ -4,6 +4,11 @@ import { ModelRegistry } from "./ModelRegistry";
 const models = new ModelRegistry();
 const engine = new TranscriptionEngine(models); // Singleton TranscriptionEngine
 
+let highPriorityQueue = Promise.resolve();
+let backgroundQueue = Promise.resolve();
+
+let isOfflineBusy = false;
+
 /**************************
  * List of External Message Types:
  * @method initDone
@@ -18,18 +23,76 @@ const engine = new TranscriptionEngine(models); // Singleton TranscriptionEngine
  * - returns predicted beat/downbeat probability for input MIDI event (stateful)
  **************************/
 
-let processingQueue = Promise.resolve();
-
 self.onmessage = (e) => {
-    // Sequential 
-    processingQueue = processingQueue.then(async () => {
-        await handleMessage(e);
-    }).catch(err => {
-        console.error("Worker Error:", err);
-    });
+    // console.debug("woker received message:", e.data)
+    // --- HIGH PRIORITY LANE ---
+    // All real-time MIDI events and control messages (init, reset) go here.
+    // They must execute in strict chronological order.
+    highPriorityQueue = highPriorityQueue.then(async () => {
+        switch (e.data.type) {
+            case 'trackBeat':
+                // Highest priority: UI needs beat probability ASAP
+                if (e.data.event?.velocity !== undefined) {
+                    await engine.trackBeat(e.data.event, e.data.hint);
+                }
+                break;
+
+            case 'transcribeMidi':
+                // Online Transcription: Fast state update and note appending
+                if (e.data.event == null || e.data.event.velocity === undefined) {
+                    console.debug("Skipping null midi event:", e.data.event)
+                    break
+                }
+                engine.midiStateUpdate(e.data.event, e.data.downbeatProb);
+                await engine.onlineTranscription(e.data.event, e.data.beatProb, e.data.downbeatProb);
+
+                // Trigger Background Refinement if conditions are met
+                if (engine.shouldOfflineRefine() && !isOfflineBusy) {
+                    triggerOfflineRefinement();
+                }
+                break;
+
+            case 'init':
+                const status = await engine.init();
+                postMessage({ type: "initDone", status });
+                break;
+
+            case 'reset':
+                engine.reset();
+                // When resetting, we should arguably clear the background queue too
+                backgroundQueue = Promise.resolve();
+                break;
+
+            case 'dispose':
+                await engine.dispose();
+                break;
+        }
+    }).catch(err => console.error("High Priority Queue Error:", err));
 };
 
-async function handleMessage(e) {
+// Helper function for offline refinement
+function triggerOfflineRefinement() {
+    isOfflineBusy = true;
+    engine.resetPendingCounters(); // Reset counters in the high-priority thread immediately
+
+    backgroundQueue = backgroundQueue.then(async () => {
+        try {
+            console.debug("--- Background Offline Refinement Starting ---");
+            await engine.offlineTranscription();
+        } catch (err) {
+            console.error("Offline Background Error:", err);
+        } finally {
+            isOfflineBusy = false;
+        }
+    });
+}
+
+
+/**
+ * Old worker processing logic, kept for legacy (past system worked.)
+ * @param e 
+ */
+async function handleMessageOld(e) {
     // console.debug("received message:", e.data)
     if (e.data.type === "init") {
         // run model test
@@ -39,10 +102,11 @@ async function handleMessage(e) {
         postMessage({ type: "initDone", status: status });
     }
 
+    // [transcribeMidi refactored above]
     else if (e.data.type === "transcribeMidi") {
         // run TranscriptionEngine to process current event
         // trigger `scoreUpdate` when applicable
-        await engine.transcribeMidi(e.data.event, e.data.beatProb, e.data.downbeatProb);
+        await engine.transcribeMidiOld(e.data.event, e.data.beatProb, e.data.downbeatProb);
     }
 
     else if (e.data.type === "reset") {

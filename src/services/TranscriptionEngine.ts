@@ -16,7 +16,6 @@ import { MAX_QUARTER_MEASURE } from '../types/music'
 import { NaiveOnlineInterpolator, OnlineBeatInterpolator, onlineBeatPointsToBPMeasures, OnlineInterpolator } from './OnlineInterpolator';
 import { ModelRegistry } from './ModelRegistry';
 import { getMidiID, METER_TO_TACTUS, assert } from '../util/util';
-import { offlineBeatPointsToBPMeasures } from './OfflineInterpolator'
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore'
 
 export const emptyMeasure =
@@ -73,7 +72,7 @@ export class TranscriptionEngine {
   private rawEvents: RawMidiEvent[] = []; // All performed raw midi events
 
   // Beat tracking states
-  private beatPoints: BeatPoint[] = [] // Stores past beat phase prediction results for continuous update
+  private beatPoints: BeatPoint[] = [] // Stores both online and offline beat (phase) prediction results
 
   // Online MBT specific auxiliary states
   private activeNotes: Map<number, RawMidiEvent> = new Map();
@@ -149,80 +148,20 @@ export class TranscriptionEngine {
    * - we work with "BeatPoints", one-to-one mapped with each note-on event. 
    * - this.beatPoints contain beat labels from both online and offline MBT
    */
-  private updateScore() {
+  private updateScore(beatPoints: BeatPoint[]) {
     // console.debug("score update!", this.beatPoints.slice(0, 10))
+    const copyPoints = structuredClone(beatPoints)
     const startT = performance.now()
     // console.debug("check beatpoints:", structuredClone(this.beatPoints))
-    const bpMeasures = beatPointsToMeasure(this.beatPoints)
+    const bpMeasures = beatPointsToMeasure(copyPoints)
     const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures)
     const score = measureToScoreState(scoreMeasures)
     // console.debug("score conversion took:", performance.now() - startT, 'ms')
-    console.debug("score:", score)
+    // console.debug("score:", score)
     postMessage({
       type: "scoreUpdate",
       scoreState: score
     })
-  }
-
-  /**
-   * Main entry point for transcribing new MIDI events. 
-   * - performs a variety of model inferences (per event or/and at a certain Hz)
-   * - updates list of StructuredNote[]
-   * - converted to Xml later
-   * @param event 
-   * @param predBeatProb     when you want to perform beat tracking separately (e.g. for visualization)
-   * @param predDownbeatProb and pass the inference result (avoid calling twice)
-   * @returns 
-   */
-  async transcribeMidi(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
-    // Post message to worker
-    if (!this.models.isAllLoaded) {
-      console.warn("TranscriptionEngine: models are not all loaded!")
-      return
-    }
-    // Filter out common MIDI noise if necessary (like active sensing)
-    if (event.velocity === undefined) return;
-
-    this.rawEvents.push(event);
-    this.currentBlockMidi.push(event); // Stateful
-
-    if (event.type === 'on') {
-      this.activeNotes.set(event.pitch, event);
-
-      /*********************************************
-       * Online Transcription (fast, high priority)
-       *********************************************/
-      // const processed = await this.onlineTranscriptionOld(event, predBeatProb, predDownbeatProb)
-      const processed = await this.onlineTranscription(event, predBeatProb, predDownbeatProb)
-      if (processed) {
-        this.currentBlockMidi = []
-      }
-
-      /**************************************
-       * Offline Transcription (slower)
-       **************************************/
-      // State update - accumulate how many downbeats/notes elapsed since last update
-      if (predDownbeatProb >= 0.5) {
-        this.pendingDownbeatCount += 1
-      }
-      this.pendingNoteCount += 1
-      // Determine whether to trigger an offlineTranscription
-      if (this.shouldOfflineRefine()) {
-        console.debug("Trigger offline:", this.pendingNoteCount, this.pendingDownbeatCount)
-        // await this.offlineTranscription()
-        this.pendingDownbeatCount = 0
-        this.pendingNoteCount = 0
-      }
-
-
-    } else if (event.type == 'off') {
-      // For online transcription, we can ignore 'off' 
-      this.activeNotes.delete(event.pitch);
-    } else if (event.type == 'cc') {
-      // Continuous control event. may use this as hint for downbeat
-    } else {
-      console.warn("received unknown event type:", event)
-    }
   }
 
   /**
@@ -233,10 +172,13 @@ export class TranscriptionEngine {
      * @param predDownbeatProb 
      */
   async onlineTranscription(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+    if (event.type != 'on') {
+      return false // Skip non note-on event
+    }
     // Inference for beat tracking
     let [beatProb, downbeatProb] = [0, 0]
     if (predBeatProb == null || predDownbeatProb == null) {
-      console.info("Running internal beat tracking");
+      console.warn("Running internal beat tracking");
       [beatProb, downbeatProb] = await this.trackBeat(event);
     } else {
       [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
@@ -253,7 +195,8 @@ export class TranscriptionEngine {
       this.beatPoints.push(...newBeatPoints)
 
       // call score update, which calls both offline beatpoints to measure and online points to measure -> seamlessly integrated 
-      this.updateScore()
+      this.updateScore(this.beatPoints)
+      this.currentBlockMidi = [] // compute blocks to transcribe online
       return true
     }
     return false
@@ -261,9 +204,7 @@ export class TranscriptionEngine {
 
   /**
   * Offline beat phase tracking for offline transcription refinement
-  * 1. Store BeatPoints (mapping beat phase pred to MIDI notes - we need this to update StructuredNote)
-  * 2. Get Beat Phase prediction for new notes.
-  * 3. Integrate to history
+  * - modify this.beatPoints in place with predicted beat points
   * @param midiNoteSeq 
   */
   async offlineTranscription() {
@@ -290,8 +231,9 @@ export class TranscriptionEngine {
 
     // 3. Update state
     const newBeatPoints = this.beatPhaseToBeatPoints(midiSeq, beatPhase)
-    this.beatPoints.push(...newBeatPoints)
 
+    this.beatPoints.push(...newBeatPoints)
+    throw Error("Beatpoints should now get rewritten instead of appended")
     // 4. Trigger score rerender
     // this.refineScore(this.beatPoints)
 
@@ -306,78 +248,10 @@ export class TranscriptionEngine {
     throw Error("NotImplemented")
   }
 
-  /**
-   * Given list of up-to-date beat points, calculate measure/meter and update StructuredNote
-   * @param midiNotes 
-   * @param beatPhase 
-   * @param startIdx 
-   * @param endIdx 
-   */
-  refineScore(beatPoints: BeatPoint[]) {
-    // 1. Group BeatPoints into measures and positions
-    const bpMeasures: BpMeasure[] = offlineBeatPointsToBPMeasures(beatPoints);
-
-    bpMeasures.forEach((measure, measureIdx) => {
-      const [num, den] = measure.meter;
-
-      // Determine how many beats (in the meter's unit) are in a single Tactus
-      const tactusCount = METER_TO_TACTUS[den]?.[num] ?? 1;
-      const nBeatsPerTactus = num / tactusCount;
-      assert(nBeatsPerTactus % 2 == 0, 'nBeatsPerTactus must be an integer')
-
-      // Scale factor to turn meter units (e.g., 8ths or 16ths) into Quarters
-      const quartersPerBeat = 4 / den;
-
-      measure.bpPositions.forEach((pos) => {
-        // Calculate rhythmic position within the measure in quarter notes
-        // Formula: (Tactus Index + Fractional Tatum) * Beats/Tactus * Quarter/Beat
-        const tatumOffset = pos.tatum / 24.0;
-        const onsetInQuarters = (pos.tactus + tatumOffset) * nBeatsPerTactus * quartersPerBeat;
-
-        // Update every note associated with this rhythmic position
-        pos.beatpoints.forEach((bp) => {
-          const midiId = getMidiID(bp.midiPtr);
-          const structNote = this.structNoteMap.get(midiId);
-
-          if (structNote) {
-            structNote.measure = measureIdx; // 0-indexed measure number
-            structNote.onset = onsetInQuarters;
-            structNote.offlineFix = true;
-            structNote.bpPoint = bp; // Link back to the source prediction
-          } else {
-            console.warn(`StructuredNote not found for MIDI ID: ${midiId}`);
-          }
-        });
-      });
-    });
-
-    console.info(`Score refinement complete for ${bpMeasures.length} measures.`);
-  }
-
-
-  bPointToTokens(beatPoints: BeatPoint[]): number[] {
-    const beatPhase: number[][] = beatPoints.map(bp => [bp.tactus, bp.tatum]);
-    return this.models.bpTracker!.tokenizer.tokenizeBeat(beatPhase);
-  }
-
-  beatPhaseToBeatPoints(midiseq: RawMidiEvent[], beatPhase: number[][]): BeatPoint[] {
-    // 1. Sanity Check: Ensure the model output matches the MIDI input length
-    if (midiseq.length !== beatPhase.length) {
-      throw new Error(`beatPhaseToBeatPoints length mismatch: MIDI ${midiseq.length}, BeatPhase ${beatPhase.length}`);
-    }
-
-    // 2. Map the 1-1 relationship
-    return midiseq.map((midiEvent, index) => {
-      const [tactus, tatum] = beatPhase[index];
-
-      return {
-        timestamp: midiEvent.timestamp,
-        tactus: tactus,
-        tatum: tatum,
-        isAnchor: !!midiEvent.isDbtGuide, // TODO handle guide better - record anchor timestamp use CC, stick to nearest tatum==0
-        midiPtr: midiEvent
-      };
-    });
+  public resetPendingCounters() {
+    this.pendingNoteCount = 0;
+    this.pendingDownbeatCount = 0;
+    console.debug("Counters reset: Offline task acknowledged.");
   }
 
   /**
@@ -455,6 +329,32 @@ export class TranscriptionEngine {
     return [startIdx, endIdx]
   }
 
+  // Util functions for offline beat tracking
+  bPointToTokens(beatPoints: BeatPoint[]): number[] {
+    const beatPhase: number[][] = beatPoints.map(bp => [bp.tactus, bp.tatum]);
+    return this.models.bpTracker!.tokenizer.tokenizeBeat(beatPhase);
+  }
+
+  beatPhaseToBeatPoints(midiseq: RawMidiEvent[], beatPhase: number[][]): BeatPoint[] {
+    // 1. Sanity Check: Ensure the model output matches the MIDI input length
+    if (midiseq.length !== beatPhase.length) {
+      throw new Error(`beatPhaseToBeatPoints length mismatch: MIDI ${midiseq.length}, BeatPhase ${beatPhase.length}`);
+    }
+
+    // 2. Map the 1-1 relationship
+    return midiseq.map((midiEvent, index) => {
+      const [tactus, tatum] = beatPhase[index];
+
+      return {
+        timestamp: midiEvent.timestamp,
+        tactus: tactus,
+        tatum: tatum,
+        isAnchor: !!midiEvent.isDbtGuide, // TODO handle guide better - record anchor timestamp use CC, stick to nearest tatum==0
+        midiPtr: midiEvent
+      };
+    });
+  }
+
   private createEmptyMeasure(num: number): Measure {
     return {
       number: num,
@@ -476,6 +376,10 @@ export class TranscriptionEngine {
     return this.rawEvents;
   }
 
+  public isAllLoaded() {
+    return this.models.isAllLoaded
+  }
+
   /**
    * Online MBT for online transcription.
    * V1: it couples score note creation with beat interpolation and hence complicates the logic when trying to integrate offline transcription.
@@ -487,7 +391,7 @@ export class TranscriptionEngine {
     // Inference for beat tracking
     let [beatProb, downbeatProb] = [0, 0]
     if (predBeatProb == null || predDownbeatProb == null) {
-      console.info("Running internal beat tracking");
+      console.warn("Running internal beat tracking");
       [beatProb, downbeatProb] = await this.trackBeat(event);
     } else {
       [beatProb, downbeatProb] = [predBeatProb, predDownbeatProb]
@@ -517,12 +421,88 @@ export class TranscriptionEngine {
     }
     return false
   }
+
+  public midiStateUpdate(event: RawMidiEvent, downbeatProb: number) {
+    this.rawEvents.push(event);
+    this.currentBlockMidi.push(event); // Stateful
+    if (event.type === 'on') {
+      this.activeNotes.set(event.pitch, event);
+      if (downbeatProb >= 0.5) {
+        this.pendingDownbeatCount += 1
+      }
+      this.pendingNoteCount += 1
+    } else if (event.type == 'off') {
+      // For online transcription, we can ignore 'off' 
+      this.activeNotes.delete(event.pitch);
+    } else if (event.type == 'cc') {
+      // Continuous control event. may use this as hint for downbeat
+    } else {
+      console.warn("received unknown event type:", event)
+    }
+  }
+
+  /**
+   * This is the old transcribeMidi logic (now moved to worker for concurrent processing)
+   * @deprecated
+   */
+  async transcribeMidiOld(event: RawMidiEvent, predBeatProb?: number, predDownbeatProb?: number) {
+    console.warn("This is old transcription logic, left for legacy")
+    // Post message to worker
+    if (!this.models.isAllLoaded) {
+      console.warn("TranscriptionEngine: models are not all loaded!")
+      return
+    }
+    // Filter out common MIDI noise if necessary (like active sensing)
+    if (event.velocity === undefined) return;
+
+    this.rawEvents.push(event);
+    this.currentBlockMidi.push(event); // Stateful
+
+    if (event.type === 'on') {
+      this.activeNotes.set(event.pitch, event);
+
+      /*********************************************
+       * Online Transcription (fast, high priority)
+       *********************************************/
+      // const processed = await this.onlineTranscriptionOld(event, predBeatProb, predDownbeatProb)
+      const processed = await this.onlineTranscription(event, predBeatProb, predDownbeatProb)
+      if (processed) {
+        this.currentBlockMidi = []
+      }
+
+      /**************************************
+       * Offline Transcription (slower)
+       **************************************/
+      // State update - accumulate how many downbeats/notes elapsed since last update
+      if (predDownbeatProb >= 0.5) {
+        this.pendingDownbeatCount += 1
+      }
+      this.pendingNoteCount += 1
+      // Determine whether to trigger an offlineTranscription
+      if (this.shouldOfflineRefine()) {
+        console.debug("Trigger offline:", this.pendingNoteCount, this.pendingDownbeatCount)
+        // await this.offlineTranscription()
+        this.pendingDownbeatCount = 0
+        this.pendingNoteCount = 0
+      }
+
+
+    } else if (event.type == 'off') {
+      // For online transcription, we can ignore 'off' 
+      this.activeNotes.delete(event.pitch);
+    } else if (event.type == 'cc') {
+      // Continuous control event. may use this as hint for downbeat
+    } else {
+      console.warn("received unknown event type:", event)
+    }
+  }
+
 }
 
 
 
-
 /**
+ * [This is old logic for online transcription]
  * Converts a flat array of StructuredNotes into grouped Measures,
  * using predicted beats to calculate dynamic time signatures and strictly
  * clipping durations to avoid overlap and boundary violations.
@@ -580,6 +560,8 @@ export function convertStructuredNotesToMeasures(
 }
 
 /**
+ * [this is old logic for old online transcription]
+ * [heuristic absorbed to bpMeasureToScoreMeasures]
  * Heuristic cleanup for transcription aesthetics:
  * 1. Clips durations so they never exceed the next note's onset in the same staff/voice.
  * 2. Clips durations and onsets to stay within the inferred measure boundary.

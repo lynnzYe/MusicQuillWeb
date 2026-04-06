@@ -130,6 +130,9 @@ const App: React.FC = () => {
           clickBeat(downbeatProb > DOWNBEAT_THRES);
         }
         // defer transcription logic so it doesn't block the next MIDI event
+        if (beatProb == null ){
+          console.warn("null beat prob!")
+        }
         setTimeout(() => {
           drawMidiToScore(event, beatProb, downbeatProb);
         }, 0);
@@ -251,7 +254,7 @@ const App: React.FC = () => {
   const trackBeatProb = useCallback((event: RawMidiEvent) => {
     if (!isRecordingRef.current) return [0, 0];
     worker.current?.postMessage({
-      type: "trackBeat",
+      type: "trackBeat", // which will post beatProbUpdate
       event: event,
       hint: downbeatHintRef.current, // True means override. False means fallback to prev predicted labels.
     });

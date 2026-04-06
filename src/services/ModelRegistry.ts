@@ -17,6 +17,7 @@ export class ModelRegistry {
          * Load all models in the registry
          * :return: Promise - model test status, error, etc.
          */
+        console.debug("Loading engines")
         if (this.loaded) return [];
 
         this.loaded = true

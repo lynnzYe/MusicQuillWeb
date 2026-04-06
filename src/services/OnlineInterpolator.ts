@@ -209,7 +209,7 @@ function sliceMeasureOnline(beatPosList: BpPos[]): BpMeasure[] {
         const isLast = (b === boundaryIndices.length - 2);
         processSegment(segment, isLast);
     }
-    console.debug("Grouped beatpos:", beatPosList)
+    // console.debug("Grouped beatpos:", beatPosList)
 
     /**
      * Internal helper to process a group of BpPos into one or more BpMeasures
