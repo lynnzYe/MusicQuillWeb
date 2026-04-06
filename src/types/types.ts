@@ -57,6 +57,7 @@ export interface ScoreState {
 export interface ModelStatus {
   name: string;
   passedTest: boolean;
+  enabled: boolean
 }
 
 

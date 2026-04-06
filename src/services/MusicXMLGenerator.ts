@@ -4,10 +4,10 @@ import { Measure, ScoreState, StructuredNote } from "../types/types";
 const DIVISIONS = 480;
 
 // Semantic Colors for UI Feedback in Notation
-const COLOR_ON_BEAT = "#4F46E5";   // Indigo
-const COLOR_OFFLINE_FIX = "#F59E0B"; // Amber
-const COLOR_PERFECT = "#10B981";    // Emerald (Both)
-const COLOR_DEFAULT = "#000000";
+const COLOR_ON_BEAT = "#5954c1";   // Indigo
+const COLOR_OFFLINE_FIX = "#000000"; // Amber
+const COLOR_PERFECT = "#000000";    // Emerald (Both)
+const COLOR_DEFAULT = "#6e6e6e";
 
 export function convertScoreToMusicXML(score: ScoreState): string {
   let partsXml = '';

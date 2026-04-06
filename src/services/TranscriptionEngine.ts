@@ -1,5 +1,4 @@
 
-import { deprecate, getSystemErrorMap } from 'util';
 import { BEAT_THRES, DOWNBEAT_THRES } from '../model/OnlineMBT';
 import {
   RawMidiEvent,
@@ -28,11 +27,11 @@ export const emptyMeasure =
   }]))
 };
 
-const REFINE_DBT_BUFFER_COUNT = 5; // max wait n downbeats since last offline update to trigger a new one
+const REFINE_DBT_BUFFER_COUNT = 4; // max wait n downbeats since last offline update to trigger a new one
 const REFINE_BUFFER_NOTE_COUNT = 30; // If no downbeats predicted, max number of notes to wait for since last update
 // Setting LOOKAHEAD_NOTE_COUNT = 0 ~-> causal beat tracking
 const LOOKAHEAD_NOTE_COUNT = 10; // OfflineMBT predict up to k notes from the latest MIDI event (for better context)
-const OFFLINE_CTX_MAX_LEN = 192 // save up to 192 beat tokens (= 96 notes) for context. longer context = slower + should be more accurate
+const OFFLINE_CTX_MAX_LEN = 64 // save up to n beat tokens (e.g. 192 = 96 notes) for context. longer context = slower + should be more accurate
 
 
 /////////////////////////////////////////////////
@@ -70,6 +69,7 @@ export class TranscriptionEngine {
    * - Remember to reset them in this.reset()
    *******************************************************************************/
   private rawEvents: RawMidiEvent[] = []; // All performed raw midi events
+  private rawOnsetEvents: RawMidiEvent[] = [] // stores note-on event only
 
   // Beat tracking states
   private beatPoints: BeatPoint[] = [] // Stores both online and offline beat (phase) prediction results
@@ -82,12 +82,12 @@ export class TranscriptionEngine {
   private downbeatProbs: number[]
 
   // Offline MBT auxiliary states
+  private enableOffline = true;
   private pendingDownbeatCount = 0; // number of downbeats elapsed since last offline refinement
   private pendingNoteCount = 0; // number of note-on events elapsed since last offline refinement
   private offlinePtr = 0; // Points to the idx of last midi event updated by offline refinement
 
   private offCurrMeter = [4, 4] // resolve conflict with meter from online inference (supposed to be less constrained, tactus-based)
-  private offCurrMeasure = 0 // resolve measure number conflict with online inference results
 
 
   /*****************************************************************************
@@ -113,6 +113,7 @@ export class TranscriptionEngine {
 
   reset() {
     this.rawEvents = [];
+    this.rawOnsetEvents = []
     this._measures = [this.createEmptyMeasure(1)];
     this.activeNotes.clear();
     this.structNoteMap.clear()
@@ -124,13 +125,13 @@ export class TranscriptionEngine {
     this.currentBlockMidi = [];
 
     // Offline helper
+    // this.enableOffline = true    // maybe do not reset this model
     this.offlinePtr = 0
     this.pendingNoteCount = 0
     this.pendingDownbeatCount = 0
     this.beatPoints = []
 
     this.offCurrMeter = [4, 4]
-    this.offCurrMeasure = 0
 
     // Add model (hidden state) reset here
     this.models.resetAll()
@@ -208,44 +209,44 @@ export class TranscriptionEngine {
   * @param midiNoteSeq 
   */
   async offlineTranscription() {
-    console.debug("Start of offline transcription")
     // 1. Obtain input to the offline model
     const [startIdx, endIdx] = this.calOfflineUpdateSpan()
-    const midiSeq = this.rawEvents.slice(startIdx, endIdx)
+    const midiSeq = this.rawOnsetEvents.slice(startIdx, endIdx)
 
     // [ctx..., new notes], ctx range: [0 or ptr - ctx_len, ptr]
     // case 0: len = ptr - 0 = ptr
     // case ptr - ctx_len: len = ptr - (ptr - ctx_len) = ctx_len
-    const nNoteContext = Math.min(OFFLINE_CTX_MAX_LEN, this.offlinePtr)
-    if (this.beatPoints.length != this.offlinePtr) {
-      console.warn("pastBeatpoint length != offlinePtr", this.beatPoints.length, this.offlinePtr)
+    const nNoteContext = Math.min(OFFLINE_CTX_MAX_LEN, this.offlinePtr - startIdx)
+    const targetNoteCount = Math.max(0, endIdx - LOOKAHEAD_NOTE_COUNT - this.offlinePtr)
+    assert(nNoteContext + targetNoteCount <= midiSeq.length, `History(${nNoteContext}) + target(${targetNoteCount}) must <= midi seq${midiSeq.length}`)
+    if (targetNoteCount == 0) {
+      console.debug("offlineTranscription: targetNoteCount is zero thus skip prediction, offlinePtr:", this.offlinePtr, 'target range:', [startIdx, endIdx])
+      return
     }
 
-    // Find a segment from past beat predictions as context to the model
-    const beatPointStart = Math.max(0, this.beatPoints.length - nNoteContext)
-    const pastBpTokens = this.bPointToTokens(this.beatPoints.slice(beatPointStart))
+    // Find a segment from past beat predictions as context to the model (one-to-one correspondance with midiseq)
+    const pastBpTokens = this.bPointToTokens(this.beatPoints.slice(startIdx, startIdx + nNoteContext))
+    if (this.offlinePtr == 0) {
+      assert(pastBpTokens.length == 0) // If points to the first note, context must be empty
+    }
+
+    // console.debug("offset span:", startIdx, endIdx, 'context n note:', nNoteContext, 'tokens:', pastBpTokens, 'target notecount:', targetNoteCount)
 
     // 2. Perform beat phase tracking (abandon the last n notes to obtain a more accurate estimation)
-    let beatPhase = await this.trackBeatPhase(midiSeq, pastBpTokens)
-    beatPhase = beatPhase.slice(0, Math.max(0, beatPhase.length - LOOKAHEAD_NOTE_COUNT))
+    let beatPhase = await this.trackBeatPhase(midiSeq, pastBpTokens, targetNoteCount)
+    assert(beatPhase.length == targetNoteCount, `we want ${targetNoteCount} beat points but received ${beatPhase.length}`)
+    this.offlinePtr += targetNoteCount
+    // console.debug("Pred beatphase: ", beatPhase)
+    // console.debug("Length check. beatphase len:", beatPhase.length, 'midi length', midiSeq.length, 'target slice:', [nNoteContext, nNoteContext + targetNoteCount])
 
     // 3. Update state
-    const newBeatPoints = this.beatPhaseToBeatPoints(midiSeq, beatPhase)
+    const newBeatPoints = this.beatPhaseToBeatPoints(midiSeq.slice(nNoteContext, nNoteContext + targetNoteCount), beatPhase)
 
-    this.beatPoints.push(...newBeatPoints)
-    throw Error("Beatpoints should now get rewritten instead of appended")
+    // console.debug("Old beat points:", structuredClone(this.beatPoints))
+    this.beatPoints.splice(startIdx + nNoteContext, startIdx + nNoteContext + targetNoteCount, ...newBeatPoints)
+    // console.debug("New beat points:", structuredClone(this.beatPoints))
     // 4. Trigger score rerender
-    // this.refineScore(this.beatPoints)
-
-    // 5. We need to worry about OnlineMBT's measure / meter, as updating the history changes both
-    // - offlinePtr also points to the start of online mbt result
-    // - for simplicity, we can just cut short and start a new measure fitting online MBT's logic.
-    // - but we will need to worry about meter change -> OnlineMBT's duration should be in the unit of nearest offline meter
-
-
-    this.offlinePtr += beatPhase.length
-    // this.pendingDownbeatCount = 0 this.pendingNoteCount = 0 handled output of offlineTranscription
-    throw Error("NotImplemented")
+    // Score rerender will be trigger by the next online beat tracking update
   }
 
   public resetPendingCounters() {
@@ -284,24 +285,29 @@ export class TranscriptionEngine {
   /**
    * Offline beat phase tracking.
    * @param midiBlock 
+   * @returns 
    */
-  async trackBeatPhase(noteSeq: RawMidiEvent[], contextBp: number[] = []) {
+  async trackBeatPhase(noteSeq: RawMidiEvent[], contextToken: number[] = [], maxNote: number = -1): Promise<number[][]> {
     // 1. Tokenize midi events in this sequence
     const tokens = this.models.bpTracker!.tokenizer.tokenizeDt(noteSeq) // Assumes Dt. make sure to change this if model is changed TODO @Bmois 
-    console.debug("Beat phase: input tokens -", tokens)
+    // console.debug("Beat phase: input tokens -", tokens)
 
     // 2. Run offline encoder decoder inference
-    const generated = await this.models.bpTracker.predict(tokens, -1, contextBp)
-    console.debug("Beat phase: pred tokens", generated)
+    const generated = await this.models.bpTracker.predict(tokens, maxNote, contextToken)
+    // console.debug("Beat phase pred token length", generated.length) // Contains full decoder token including BOS and past history
 
     // 3. Return beat phase label for each MIDI event
-    const beatPhase = this.models.bpTracker.tokenizer.decodeBeat(generated)
-    console.debug("Beat phase: decoded bp", beatPhase)
-    return beatPhase.slice(contextBp.length) // Return new beat phase only
+    const beatPhase = this.models.bpTracker.tokenizer.decodeBeat(generated) // BOS filtered
+    // console.debug("Beat phase: decoded bp length", beatPhase.length)
+    return beatPhase.slice(contextToken.length / 2, contextToken.length / 2 + maxNote) // Return new beat phase only
   }
 
   predictHandType(event: RawMidiEvent) {
     return this.models.handSeparator.classify(event.pitch)
+  }
+
+  public setOfflineStatus(status: boolean) {
+    this.enableOffline = status
   }
 
 
@@ -312,8 +318,8 @@ export class TranscriptionEngine {
    * @returns whether an offline refinement should be triggered
    */
   shouldOfflineRefine(): boolean {
-    // this.pendingDownbeatCount > REFINE_DBT_BUFFER_COUNT ||
-    if (this.pendingNoteCount > REFINE_BUFFER_NOTE_COUNT) {
+    if (!this.enableOffline) { return false }
+    if (this.pendingDownbeatCount > REFINE_DBT_BUFFER_COUNT || this.pendingNoteCount > REFINE_BUFFER_NOTE_COUNT) {
       return true
     }
     return false
@@ -323,14 +329,17 @@ export class TranscriptionEngine {
    * Calculate the range of MIDI events from this.rawEvents to be fed to offline MBT.
    */
   private calOfflineUpdateSpan() {
-    const startIdx = Math.max(0, this.offlinePtr - OFFLINE_CTX_MAX_LEN, 0) // Include n previous context tokens
-    const endIdx = Math.min(this.rawEvents.length, startIdx + this.models.bpTracker!.tokenizer.maxNoteCount()) // Maximum possible end idx
-    console.debug("callOfflineRange:", startIdx, endIdx, 'vs rawlength:', this.rawEvents.length) // usually bounded by rawEvents.length (due to inference frequency)
+    // Include n previous context tokens
+    const startIdx = Math.max(0, this.offlinePtr - OFFLINE_CTX_MAX_LEN, 0)
+    // Use the maximum possible context we have
+    const endIdx = Math.min(this.rawOnsetEvents.length, startIdx + this.models.bpTracker!.tokenizer.maxNoteCount()) // Maximum possible end idx
+    console.debug("callOfflineRange:", startIdx, endIdx, 'vs rawlength:', this.rawOnsetEvents.length) // usually bounded by rawEvents.length (due to inference frequency)
     return [startIdx, endIdx]
   }
 
   // Util functions for offline beat tracking
   bPointToTokens(beatPoints: BeatPoint[]): number[] {
+    if (beatPoints.length == 0) { return [] }
     const beatPhase: number[][] = beatPoints.map(bp => [bp.tactus, bp.tatum]);
     return this.models.bpTracker!.tokenizer.tokenizeBeat(beatPhase);
   }
@@ -350,7 +359,8 @@ export class TranscriptionEngine {
         tactus: tactus,
         tatum: tatum,
         isAnchor: !!midiEvent.isDbtGuide, // TODO handle guide better - record anchor timestamp use CC, stick to nearest tatum==0
-        midiPtr: midiEvent
+        midiPtr: midiEvent,
+        isOnline: false,
       };
     });
   }
@@ -370,10 +380,6 @@ export class TranscriptionEngine {
     return {
       measures: JSON.parse(JSON.stringify(this._measures))
     };
-  }
-
-  getRawHistory() {
-    return this.rawEvents;
   }
 
   public isAllLoaded() {
@@ -426,6 +432,7 @@ export class TranscriptionEngine {
     this.rawEvents.push(event);
     this.currentBlockMidi.push(event); // Stateful
     if (event.type === 'on') {
+      this.rawOnsetEvents.push(event)
       this.activeNotes.set(event.pitch, event);
       if (downbeatProb >= 0.5) {
         this.pendingDownbeatCount += 1
@@ -455,7 +462,7 @@ export class TranscriptionEngine {
     // Filter out common MIDI noise if necessary (like active sensing)
     if (event.velocity === undefined) return;
 
-    this.rawEvents.push(event);
+    // this.rawEvents.push(event); // conflict with current isolated state update
     this.currentBlockMidi.push(event); // Stateful
 
     if (event.type === 'on') {

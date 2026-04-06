@@ -1,7 +1,7 @@
 export class HandSeparator {
     // Initial guesses: e.g. Left hand around C3 (48), Right hand around C5 (72)
     private leftCentroid: number = 48;
-    private rightCentroid: number = 60;
+    private rightCentroid: number = 57;
 
     // Learning rate (0.0 to 1.0). 
     // Higher = adapts faster to jumps. Lower = more stable.

@@ -28,29 +28,29 @@ export class ModelRegistry {
         this.beatTracker = new OnlineMBT();
         try {
             await this.beatTracker.init();
-            modelStats.push({ name: 'OnlineMBT', passedTest: true })
+            modelStats.push({ name: 'OnlineMBT', passedTest: true, enabled: true })
         } catch (err) {
             console.debug("online mbt err", err)
-            modelStats.push({ name: 'OnlineMBT', passedTest: false })
+            modelStats.push({ name: 'OnlineMBT', passedTest: false, enabled: true })
             this.loaded = false
         }
 
         this.handSeparator = new HandSeparator();
-        modelStats.push({ name: "OnlineHandSeparator", passedTest: true })
+        modelStats.push({ name: "OnlineHandSeparator", passedTest: true, enabled: true })
         // console.debug("Hand separator init:", this.handSeparator)
 
         /****************************
          * Init Offline Beat Tracker
          ****************************/
-        // this.bpTracker = new OfflineMBT();
-        // try {
-        //     await this.bpTracker.init();
-        //     modelStats.push({ name: 'OfflineMBT', passedTest: true })
-        // } catch (err) {
-        //     console.debug("offline mbt err", err)
-        //     modelStats.push({ name: 'OfflineMBT', passedTest: false })
-        //     this.loaded = false
-        // }
+        this.bpTracker = new OfflineMBT();
+        try {
+            await this.bpTracker.init();
+            modelStats.push({ name: 'OfflineMBT', passedTest: true, enabled: true })
+        } catch (err) {
+            console.debug("offline mbt err", err)
+            modelStats.push({ name: 'OfflineMBT', passedTest: false, enabled: true })
+            this.loaded = false
+        }
 
         return modelStats
     }

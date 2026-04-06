@@ -57,6 +57,11 @@ self.onmessage = (e) => {
                 postMessage({ type: "initDone", status });
                 break;
 
+            case 'setOfflineStatus':
+                engine.setOfflineStatus(e.data.status)
+                break;
+
+
             case 'reset':
                 engine.reset();
                 // When resetting, we should arguably clear the background queue too
@@ -77,7 +82,7 @@ function triggerOfflineRefinement() {
 
     backgroundQueue = backgroundQueue.then(async () => {
         try {
-            console.debug("--- Background Offline Refinement Starting ---");
+            // console.debug("--- Background Offline Refinement Starting ---");
             await engine.offlineTranscription();
         } catch (err) {
             console.error("Offline Background Error:", err);

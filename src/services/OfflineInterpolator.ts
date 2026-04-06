@@ -167,7 +167,9 @@ export function computeBpPosFromBeatPoints(beatPoints: BeatPoint[]): BpPos[] {
 }
 
 /**
+ * [old logic] - this is when we frustrated about how to reconcile two independent beat phase prediction results
  * Given list of beat stamps (BpPos), we want to know the boundaries of each measure & its meter
+ * @deprecated
  * @param bpPositions 
  * @returns 
  */
@@ -196,7 +198,7 @@ export function sliceIntoMeasures(bpPositions: BpPos[]): BpMeasure[] {
     if (beatGaps.length == 0) {
         console.warn("Did not find appropriate tactus-level anchors for tempo reference! This should not happen. Setting Ms/beat to 1000ms and will have severe implications.")
     }
-    const globalMsPB = getMedian(beatGaps, 1000); // default 60 bpm
+    const globalMsPB = getMedian(beatGaps, 1000); // default 60 bpm - handle the case when there's a beat and no note-on events
     // console.debug("Ms per tactus:", globalMsPB)
 
     // 2. Slice and Infer Meter (assume clean sorted beat positions -> next.tactus < curr.tactus always mean a new measure started)
@@ -517,8 +519,10 @@ export function globalTactusToRestructuredMeasure(groups: BpMeasure[][]): BpMeas
 export function precomputeBeatGrid(beatPoints: BeatPoint[]) {
     if (beatPoints.length == 0) return []
     const beatPosList = computeBpPosFromBeatPoints(beatPoints)
-    let measures = refineMeter(sliceIntoMeasures(beatPosList))
-    return measures
+    // console.debug("precompute measure, beatposlist:", beatPosList)
+    // let measures = refineMeter(sliceIntoMeasures(beatPosList))
+    const measures = sliceOfflineMeasures(beatPosList)
+    return refineMeter(measures)
 }
 
 
@@ -798,8 +802,97 @@ function matchBpPos(past: BpPos[], curr: BpPos[]): [number, number] | null {
  * @param beatPoints 
  */
 export function offlineBeatPointsToBPMeasures(beatPoints: BeatPoint[]): BpMeasure[] {
+    // console.debug("Start offline beat points conversion", beatPoints)
     const measures = precomputeBeatGrid(beatPoints)
-    const segments = groupMeasures(measures)
-    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment)); // now only one anchor is used.
-    return globalTactusToRestructuredMeasure(processedSegments)
+
+    // Below logic are legacy - when we need to reconcile independent beat phase predictions
+    // const segments = groupMeasures(measures)
+    // const processedSegments = segments.map(segment => accumulateSegmentPhase(segment)); // now only one anchor is used.
+    // return globalTactusToRestructuredMeasure(processedSegments)
+    return measures
+}
+
+
+
+//////////////////////////////////////////////
+// Logic fo Transcription Engine Score update
+//////////////////////////////////////////////
+
+export function sliceOfflineMeasures(bpPositions: BpPos[]): BpMeasure[] {
+    if (bpPositions.length === 0) return [];
+
+    // 1. Pre-calculate global median milliseconds per beat (msPB) for stability in sparse sections
+    const beatGaps: number[] = [];
+    const tmpAnchors = bpPositions.filter(p => p.tatum === 0); // Compute tempo estimate on the tactus level
+
+    for (let i = 1; i < tmpAnchors.length; i++) {
+        const prev = tmpAnchors[i - 1];
+        const curr = tmpAnchors[i];
+        // Only calculate within the same measure to avoid resets
+        // And assume stable tempo on the tactus level (ignore tatum level)
+        if (curr.tactus > prev.tactus && curr.tatum === 0 && prev.tatum === 0) {
+            const numBeats = curr.tactus - prev.tactus;
+            const msPB = (curr.timestamp - prev.timestamp) / numBeats;
+            beatGaps.push(msPB);
+        }
+        // console.debug(prev.tactus, prev.tatum, curr.tactus, curr.tatum)
+    }
+    if (beatGaps.length == 0) {
+        console.warn("Did not find appropriate tactus-level anchors for tempo reference! This should not happen. Setting Ms/beat to 1000ms and will have severe implications.")
+    }
+
+    const globalMsPB = getMedian(beatGaps, 1000);
+
+    // --- 2. Group into Measures ---
+    // A new measure starts whenever tactus resets (next.tactus < curr.tactus)
+    const measureGroups: BpPos[][] = [];
+    let currentGroup: BpPos[] = [];
+
+    for (let i = 0; i < bpPositions.length; i++) {
+        const curr = bpPositions[i];
+        const next = bpPositions[i + 1];
+        currentGroup.push(curr);
+
+        if (!next || next.tactus < curr.tactus) {
+            measureGroups.push(currentGroup);
+            currentGroup = [];
+        }
+    }
+
+    // --- 3. Infer Meter and Construct BpMeasures ---
+    const measures: BpMeasure[] = [];
+
+    for (let i = 0; i < measureGroups.length; i++) {
+        const currentPosList = measureGroups[i];
+        const nextMeasureList = measureGroups[i + 1];
+
+        const maxTactusInMeasure = Math.max(...currentPosList.map(p => p.tactus));
+        let inferredNTactus: number;
+
+        if (nextMeasureList) {
+            // Measure duration = Start of Next Measure - Start of Current Measure
+            const measureDuration = nextMeasureList[0].timestamp - currentPosList[0].timestamp;
+
+            // Raw estimate: how many beats fit in that duration?
+            const estimatedBeats = Math.round(measureDuration / globalMsPB);
+
+            // Constraint: nTactus must be at least (maxTactus + 1)
+            inferredNTactus = Math.max(maxTactusInMeasure + 1, estimatedBeats);
+        } else {
+            // Last measure: use the meter of the previous measure, 
+            // or fall back to maxTactus + 1 if it's the only measure.
+            inferredNTactus = measures.length > 0
+                ? measures[measures.length - 1].nTactus
+                : maxTactusInMeasure + 1;
+        }
+
+        measures.push({
+            bpPositions: currentPosList,
+            meter: [inferredNTactus, 4], // 4 as placeholder denominator
+            nTactus: inferredNTactus,
+            _isOnline: false
+        });
+    }
+
+    return measures;
 }

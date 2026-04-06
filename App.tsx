@@ -130,12 +130,10 @@ const App: React.FC = () => {
           clickBeat(downbeatProb > DOWNBEAT_THRES);
         }
         // defer transcription logic so it doesn't block the next MIDI event
-        if (beatProb == null ){
-          console.warn("null beat prob!")
+        if (beatProb == null) {
+          console.warn("null beat prob!");
         }
-        setTimeout(() => {
-          drawMidiToScore(event, beatProb, downbeatProb);
-        }, 0);
+        drawMidiToScore(event, beatProb, downbeatProb);
       } else if (e.data.type === "initDone") {
         const modelStats = e.data.status;
         setModelStatus(modelStats);
