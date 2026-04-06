@@ -1,7 +1,10 @@
+const DEFAULT_LEFT_CENTROID = 50
+const DEFAULT_RIGHT_CENTROID = 62
+
 export class HandSeparator {
     // Initial guesses: e.g. Left hand around C3 (48), Right hand around C5 (72)
-    private leftCentroid: number = 48;
-    private rightCentroid: number = 57;
+    private leftCentroid: number = DEFAULT_LEFT_CENTROID;
+    private rightCentroid: number = DEFAULT_RIGHT_CENTROID;
 
     // Learning rate (0.0 to 1.0). 
     // Higher = adapts faster to jumps. Lower = more stable.
@@ -13,6 +16,7 @@ export class HandSeparator {
     private readonly HARD_TREBLE_FLOOR = 36; // C2
 
     public classify(pitch: number): "treble" | "bass" {
+        // console.debug("left | right centroid", this.leftCentroid, this.rightCentroid)
         // 1. Edge case hard limits (optional, keeps logic sane for extreme notes)
         if (pitch > this.HARD_BASS_CEILING) return "treble";
         if (pitch < this.HARD_TREBLE_FLOOR) return "bass";
@@ -46,7 +50,7 @@ export class HandSeparator {
     }
 
     public reset() {
-        this.leftCentroid = 48;
-        this.rightCentroid = 72;
+        this.leftCentroid = DEFAULT_LEFT_CENTROID;
+        this.rightCentroid = DEFAULT_RIGHT_CENTROID;
     }
 }

@@ -388,6 +388,28 @@ const App: React.FC = () => {
     midiManager.setOutput(id);
   };
 
+  const handleToggleModel = (index: number) => {
+    const targetModel = modelStatus[index];
+
+    // Only proceed if it's the specific engine
+    if (targetModel.name !== "OfflineMBT") return;
+
+    const newStatus = !targetModel.enabled;
+
+    // 1. Update the local state
+    setModelStatus((prevModels) =>
+      prevModels.map((model, i) =>
+        i === index ? { ...model, enabled: newStatus } : model,
+      ),
+    );
+
+    // 2. Post to worker
+    worker.current?.postMessage({
+      type: "setOfflineStatus",
+      status: newStatus,
+    });
+  };
+
   // Auxiliary functions
   const clearScore = () => {
     worker.current?.postMessage({
@@ -525,6 +547,7 @@ const App: React.FC = () => {
             beatProb={currBeatProb}
             downbeatProb={currDownbeatProb}
             isRecording={isRecording}
+            onToggleModel={handleToggleModel}
           />
 
           <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">

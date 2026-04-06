@@ -97,7 +97,7 @@ function triggerOfflineRefinement() {
  * Old worker processing logic, kept for legacy (past system worked.)
  * @param e 
  */
-async function handleMessageOld(e) {
+async function handleMessageOld(e: any) {
     // console.debug("received message:", e.data)
     if (e.data.type === "init") {
         // run model test
