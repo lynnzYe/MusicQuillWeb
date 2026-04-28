@@ -12,7 +12,7 @@ self.onmessage = async (e) => {
             break;
 
         case 'refine':
-            if (isBusy) return; // Drop or queue depending on your preference
+            if (isBusy) return;
             isBusy = true;
             try {
                 const refinedBeatPoints = await engine.processOffline(

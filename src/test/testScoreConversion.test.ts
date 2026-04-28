@@ -3,8 +3,10 @@ import { exampleMidiSeq } from './testTokenizer.test'
 import { BeatPoint } from '../types/types'
 // import { onlineBPoints } from './testOnlineInterpolator.test'
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToNoteArr } from '../services/BeatPointToScore'
+import { TranscriptionManager } from '../services/TranscriptionManager'
 
-test("dummy", () => { })
+test("duration update", () => {
+})
 
 // test('check online only score conversion', () => {
 //     const bpMeasures = beatPointsToMeasure(onlineBPoints)

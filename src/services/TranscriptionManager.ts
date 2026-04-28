@@ -18,7 +18,7 @@ export class TranscriptionManager {
     private offlinePtr = 0;
     private pendingNoteCount = 0;
     private pendingDownbeatCount = 0;
-    private enableOffline = true;
+    private enableOffline = false;
 
     // React Callback
     public onScoreUpdate?: (scoreState: ScoreState) => void;
@@ -58,8 +58,15 @@ export class TranscriptionManager {
 
     public sendMidi(event: RawMidiEvent, hint: boolean = false) {
         if (event.type === 'on') {
+            // Quantize beat position for each note on event
             this.rawOnsetEvents.push(event);
             this.pendingNoteCount++;
+        }
+        if (event.type === 'off') {
+            // note off also sent to fastWorker - appended to MIDI block for duration update.
+        }
+        if (event.type === 'cc') {
+            console.info("Controller event received, but downbeat handling not yet implemented due to major refactor")
         }
         this.fastWorker.postMessage({ type: 'transcribeMidi', event, hint });
     }
@@ -129,9 +136,8 @@ export class TranscriptionManager {
 
     private triggerScoreRepaint() {
         if (!this.onScoreUpdate) return;
-
-        const copyPoints = structuredClone(this.beatPoints);
-        const bpMeasures = beatPointsToMeasure(copyPoints);
+        // const copyPoints = structuredClone(this.beatPoints); // This will prevent duration update!!
+        const bpMeasures = beatPointsToMeasure(this.beatPoints);
         const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures);
         const score = measureToScoreState(scoreMeasures);
 
@@ -158,5 +164,24 @@ export class TranscriptionManager {
         this.heavyWorker.postMessage({
             type: 'dispose'
         });
+    }
+}
+
+
+export class TranscriptionDebugger {
+    private beatPoints: BeatPoint[] = [];
+
+    public addBeatPoints(newBeatPoints: BeatPoint[]) {
+        this.beatPoints.push(...newBeatPoints);
+        return this.triggerScoreRepaint();
+    }
+
+    public triggerScoreRepaint() {
+        // const copyPoints = structuredClone(this.beatPoints); // This will prevent duration update!!
+        const bpMeasures = beatPointsToMeasure(this.beatPoints);
+        const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures);
+        const score = measureToScoreState(scoreMeasures);
+
+        return score
     }
 }

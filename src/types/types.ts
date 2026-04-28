@@ -13,6 +13,8 @@ export interface RawMidiEvent {
   isDbtGuide?: boolean;
   handType?: 'treble' | 'bass';
   channel?: number
+
+  offTimeStamp?: number; // For offline refinement, we need duration for a better estimate
 }
 
 // Added to resolve import error in App.tsx

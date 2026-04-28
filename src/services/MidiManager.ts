@@ -50,7 +50,7 @@ export class MidiManager {
       const input = this.midiAccess.inputs.get(id);
       if (input) {
         this.currentInput = input;
-        input.onmidimessage = (msg) => {
+        input.onmidimessage = (msg: any) => {
           if (msg.data[0] >= 0xF0) return; // Ignore MIDI Clock, Active Sensing, etc.
 
           const [status, d1, d2] = msg.data;

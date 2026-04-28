@@ -84,7 +84,7 @@ export class OnlineBeatInterpolator {
                     bpointList.push(bpoint);
                     this.activeNotes.set(event.pitch, { startTime: event.timestamp, beatPoint: bpoint });
                 } else if (event.type === 'off') {
-                    this.handleNoteOff(event, bpoint)
+                    this.handleNoteOff(event, bpoint) // Update past beat points' duration (& midi event's offset time)
                 }
             }
             return bpointList;
@@ -149,6 +149,7 @@ export class OnlineBeatInterpolator {
     private handleNoteOff(event: RawMidiEvent, bpoint: BeatPoint) {
         const active = this.activeNotes.get(event.pitch);
         if (active != null) {
+            active.beatPoint.midiPtr.offTimeStamp = event.timestamp // Update noteoff time for future usage (e.g. offline refinement)
             active.beatPoint.duration = calBeatPointDistance(active.beatPoint, bpoint)
             this.activeNotes.delete(event.pitch);
         }
@@ -174,6 +175,7 @@ export function onlineBeatPointsToBPMeasures(beatpoints: BeatPoint[], dbtGuideTi
     if (!beatpoints[0].isOnline) {
         console.error('onlineBeatPointsToBPMeasures can only process online beat points')
     }
+    // console.debug("Online beat poitns:", beatpoints)
 
     // 1. Update downbeat tactus (beatpoints from online MBT are always sorted by time - contrary to offline beatphase)
     updateBeatPointDownbeatTactus(beatpoints, dbtGuideTime)
@@ -330,7 +332,7 @@ export function updateBeatPointDownbeatTactus(beatpoints: BeatPoint[], dbtGuideT
             }
 
             // If a valid neighbor was found within CHORD_THRES, mark it as a downbeat & anchor
-            if (bestIdx !== -1) { 
+            if (bestIdx !== -1) {
                 beatpoints[bestIdx].tactus = 0;  // Handle previous beat next downbeat case
                 beatpoints[bestIdx].isAnchor = true;
             }

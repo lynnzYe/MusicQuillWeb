@@ -43,11 +43,10 @@ export class RealtimeEngine {
     }
 
     async processOnline(event: RawMidiEvent): Promise<{ newBeatPoints: BeatPoint[], beatProb: number, downbeatProb: number } | null> {
-        if (event.type !== 'on') return null;
+        this.currentBlockMidi.push(event); // Push whatever event received - contains note-on, off, cc. 
+        if (event.type !== 'on') return null; // Update per each beat predicted (should be fairly frequent)
 
-        this.currentBlockMidi.push(event);
-
-        // 1. Predict Beat & Hand
+        // 1. Predict Beat & Hand (only for note-on event)
         const [beatProb, downbeatProb] = await this.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
         this.beatProbs.push(beatProb);
         this.downbeatProbs.push(downbeatProb);
@@ -81,7 +80,7 @@ export class RefineEngine {
     async init(): Promise<ModelStatus[]> {
         try {
             await this.bpTracker.init();
-            return [{ name: 'OfflineMBT', passedTest: true, enabled: true }];
+            return [{ name: 'OfflineMBT', passedTest: true, enabled: false }]; // Default to not enabled
         } catch (e) {
             return [{ name: 'OfflineMBT', passedTest: false, enabled: false }];
         }
