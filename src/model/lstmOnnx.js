@@ -7,6 +7,7 @@ const CKPT_DIR = self.location.origin + "/MusicQuill";
 
 ort.env.logLevel = "error";
 ort.env.wasm.wasmPaths = self.location.origin + "/MusicQuill/wasm/";
+ort.env.wasm.simd = true;
 
 export class LSTMHiddenState {
   constructor(c, h) {
@@ -29,7 +30,7 @@ export class BeatSSModel {
 
   async init() {
     this.session = await ort.InferenceSession.create(this.modelPath, {
-      executionProviders: ["webgpu"],
+      executionProviders: ["wasm"],
       graphOptimizationLevel: "extended",
       logSeverityLevel: 3,
     });

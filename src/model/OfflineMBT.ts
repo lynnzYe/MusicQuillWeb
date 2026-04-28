@@ -6,6 +6,7 @@ const origin = typeof self !== 'undefined' ? self.location.origin : 'http://loca
 const CKPT_DIR = origin + "/MusicQuill";
 ort.env.logLevel = "error";
 ort.env.wasm.wasmPaths = origin + "/MusicQuill/wasm/";
+ort.env.wasm.simd = true;
 
 let offlineMbtTestPromise: Promise<void> | null = null;
 
@@ -319,6 +320,19 @@ export default class OfflineMBT {
 
     private get BOS_TOKEN_ID() { return this.tokenizer.bosToken(); } // TODO: Sync with python tokenizer
     private get EOS_TOKEN_ID() { return this.tokenizer.eosToken(); }
+
+    public async dispose() {
+        if (this.encoderSession) {
+            // .release() is the ORT method to free GPU/WASM resources
+            await this.encoderSession.release();
+            this.encoderSession = null;
+
+            if (this.decoderSession) {
+                await this.decoderSession.release();
+                this.decoderSession = null;
+            }
+        }
+    }
 }
 
 const smplTokens = [80, 88, 68, 88, 56, 90, 44, 89, 78, 99, 76, 99, 75, 100, 73, 100, 37, 89, 85, 88, 49, 88, 75, 103, 72, 103, 73, 102, 69, 95, 66, 89, 75, 88, 76, 102, 73, 102, 75, 98, 68, 98, 64, 88, 76, 89, 78, 100, 75, 101, 76, 104, 63, 98, 66, 88, 78, 89, 80, 101, 76, 100, 78, 99, 64, 99, 80, 89, 61, 88, 81, 99, 80, 102, 85, 103, 66, 96, 61, 89, 57, 88, 78, 89, 80, 99, 78, 103, 85, 101, 76, 98, 64, 90, 56, 88, 61, 88, 78, 98, 76, 98, 85, 100, 75, 98, 61, 91, 63, 88, 54, 88, 76, 100, 75, 97, 49, 98, 85, 91, 56, 92, 73, 92, 64, 91, 80, 98]

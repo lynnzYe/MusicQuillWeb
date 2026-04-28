@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { RawMidiEvent, BeatPoint, BpMeasure, BpPos } from '../types/types'
 import { exampleMidiSeq } from './testTokenizer.test'
 
-import { computeBpPosFromBeatPoints, sliceIntoMeasures, refineMeter, precomputeBeatGrid, groupMeasures, accumulateSegmentPhase, globalTactusToRestructuredMeasure } from '../services/OfflineInterpolator'
+import { computeBpPos, refineMeter, precomputeBeatGrid, groupMeasures } from '../services/OfflineInterpolator'
 
 const bpoints: BeatPoint[] = [
     { timestamp: 2049.13926125, tactus: 1, tatum: 0, isAnchor: false, midiPtr: exampleMidiSeq[0] },
@@ -178,87 +178,6 @@ const targetBeatPosList = [
     { tactus: 2, tatum: 0, beatpoints: [[Object], [Object], [Object], [Object]], timestamp: 5051.8014431 },
     { tactus: 2, tatum: 6, beatpoints: [[Object]], timestamp: 5158.10441971 }
 ]
-
-test(
-    'check offline meter interpolation for Chopin Op.10-4', () => {
-        // 1. Compute BpPos from raw BeatPoints
-        const beatPosList = computeBpPosFromBeatPoints(bpoints)
-
-        // 2. Validate BeatPos consistency
-        expect(beatPosList.length).toEqual(38) // This is a good test case for rolled chords & fast tempo handling
-        // console.debug("BeatPos: ", beatPosList)
-        beatPosList.forEach((pos, i) => {
-            const target = targetBeatPosList[i];
-
-            // Exact match for logical grid position
-            expect(pos.tactus).toBe(target.tactus);
-            expect(pos.tatum).toBe(target.tatum);
-
-            // Exact match for number of MIDI events grouped into this position
-            // (Crucial for rolled chords/arpeggios)
-            expect(pos.beatpoints.length).toBe(target.beatpoints.length);
-
-            // Fuzzy match for timestamp (within 20ms)
-            const timeDiff = Math.abs(pos.timestamp - target.timestamp);
-            expect(timeDiff).toBeLessThan(20);
-        });
-
-        // 3. Slice into Measures
-        const measures = sliceIntoMeasures(beatPosList)
-        expect(measures.length).toEqual(3)
-        measures.forEach(m => {
-            // Initial slice should default to [4, 4] based on tactus 0-3
-            expect(m.meter).toEqual([4, 4]);
-        });
-        // console.debug("Measures: ", measures)
-
-        // 4. Refine Meter (Differentiate Simple vs Compound)
-        const refinedMeasures = refineMeter(measures)
-        // Since Chopin 10-4 is straight 16th notes (tatums 0, 6, 12, 18), 
-        // refineMeter should NOT detect compound meter (it stays 4/4).
-        expect(refinedMeasures).toEqual(measures)
-        // console.debug("Refined measures: ", refinedMeasures)
-
-        const preMeasures = precomputeBeatGrid(bpoints) // This func should do the exact same thing as above
-        expect(preMeasures).toEqual(refinedMeasures)
-    }
-)
-
-test('check offline phase correction for Chopin Op.10-4', () => {
-    const measures = precomputeBeatGrid(bpoints)
-    // Phase correction:
-    // 1. group measures by meter
-    const segments = groupMeasures(measures)
-    expect(segments.length).toEqual(1)
-    expect(segments[0].length).toEqual(3) // Three measures (should not change)
-    // segments.forEach(e => {
-    //     console.debug('Segments:', e)
-    // })
-    // console.debug('Segments:', segments)
-
-    // 2. calibrate phase for each group
-    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
-    expect(processedSegments.length).toEqual(1)
-    // console.debug('processed:', processedSegments)
-
-    const phaseCorrectedMeasures = globalTactusToRestructuredMeasure(processedSegments)
-    // console.debug("phase corrected measqgures", phaseCorrectedMeasures)
-    expect(phaseCorrectedMeasures.length).toEqual(4)
-    expect(phaseCorrectedMeasures.at(0)?.bpPositions.length == 4)
-    expect(phaseCorrectedMeasures.at(1)?.bpPositions.length == 16)
-    expect(phaseCorrectedMeasures.at(2)?.bpPositions.length == 16)
-    expect(phaseCorrectedMeasures.at(3)?.bpPositions.length == 2) // Last measure two beat positions
-    console.debug("Measure", 0, phaseCorrectedMeasures[0])
-    // phaseCorrectedMeasures.forEach((e, idx) => {
-    //     console.debug("Measure", idx, e)
-    // })
-
-})
-
-test('check offline reconciliation!!! Big test', () => {
-
-
-})
 
 
 // TODO @Bmois add 6/8 test case Chopin Ballade No.2

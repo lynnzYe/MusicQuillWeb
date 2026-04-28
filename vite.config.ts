@@ -13,7 +13,11 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       fs: {
         allow: ['..'] // Allow serving files from one level up to the project root
-      }
+      },
+      headers: {
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Embedder-Policy": "require-corp",
+      },
     },
     plugins: [
       react(),

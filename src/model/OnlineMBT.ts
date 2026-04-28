@@ -21,6 +21,8 @@ class OnlineMBT {
     private lastDownbeatPred: number
     private lastHidden: LSTMHiddenState
 
+    private isInitializing = false;
+
     constructor() {
         // Performance state
         this.lastTime = null;
@@ -30,6 +32,8 @@ class OnlineMBT {
     }
 
     async init() {
+        if (this.dec) return; // Already loaded
+        if (this.isInitializing) return; // Load in progress
         if (!mbtTestPromise) {
             mbtTestPromise = (async () => {
                 // Check globalThis for the flag (Web Worker equivalent of window)

@@ -60,7 +60,7 @@ export class TranscriptionEngine {
    * - For online mbt, we need to handle FN, build beat grid, quantize pos
    * - For offline mbt, we need to reconcile prediction results with current score
    ***********************************************************************************/
-  private onlineInterpolatorOld?: OnlineInterpolator
+  private onlineInterpolatorOld?: OnlineInterpolator | null
   private onlineBeatInterpolator: OnlineBeatInterpolator
 
   /********************************************************************************
@@ -78,8 +78,8 @@ export class TranscriptionEngine {
   private activeNotes: Map<number, RawMidiEvent> = new Map();
   private currentBlockMidi: RawMidiEvent[] = []; // Online MBT triggers update per each predicted beat
 
-  private beatProbs: number[]
-  private downbeatProbs: number[]
+  private beatProbs: number[] = []
+  private downbeatProbs: number[] = []
 
   // Offline MBT auxiliary states
   private enableOffline = true;
@@ -293,17 +293,17 @@ export class TranscriptionEngine {
     // console.debug("Beat phase: input tokens -", tokens)
 
     // 2. Run offline encoder decoder inference
-    const generated = await this.models.bpTracker.predict(tokens, maxNote, contextToken)
+    const generated = await this.models.bpTracker!.predict(tokens, maxNote, contextToken)
     // console.debug("Beat phase pred token length", generated.length) // Contains full decoder token including BOS and past history
 
     // 3. Return beat phase label for each MIDI event
-    const beatPhase = this.models.bpTracker.tokenizer.decodeBeat(generated) // BOS filtered
+    const beatPhase = this.models.bpTracker!.tokenizer.decodeBeat(generated) // BOS filtered
     // console.debug("Beat phase: decoded bp length", beatPhase.length)
     return beatPhase.slice(contextToken.length / 2, contextToken.length / 2 + maxNote) // Return new beat phase only
   }
 
   predictHandType(event: RawMidiEvent) {
-    return this.models.handSeparator.classify(event.pitch)
+    return this.models.handSeparator!.classify(event.pitch)
   }
 
   public setOfflineStatus(status: boolean) {
@@ -411,7 +411,7 @@ export class TranscriptionEngine {
     // If we detect a beat (>0.5 prob), we commit the current block of notes
     if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
       // console.debug("Beat predicted:", beatProb, downbeatProb)
-      const intpResult = this.onlineInterpolatorOld?.processBeat(event.timestamp, this.currentBlockMidi)
+      const intpResult = this.onlineInterpolatorOld!.processBeat(event.timestamp, this.currentBlockMidi)
       // console.debug("add new Struct Note list:", intpResult.snotes)
       this.structuredNotes.push(...intpResult.snotes)
       intpResult.snoteMap.forEach((value, key) => {
@@ -481,7 +481,7 @@ export class TranscriptionEngine {
        * Offline Transcription (slower)
        **************************************/
       // State update - accumulate how many downbeats/notes elapsed since last update
-      if (predDownbeatProb >= 0.5) {
+      if (predDownbeatProb! >= 0.5) {
         this.pendingDownbeatCount += 1
       }
       this.pendingNoteCount += 1
@@ -525,8 +525,8 @@ export function convertStructuredNotesToMeasures(
   // 1. Group notes by their assigned measure number
   const measureMap = new Map<number, StructuredNote[]>();
   for (const note of structNotes) {
-    if (!measureMap.has(note.measure)) measureMap.set(note.measure, []);
-    measureMap.get(note.measure)!.push(note);
+    if (!measureMap.has(note.measure!)) measureMap.set(note.measure!, []);
+    measureMap.get(note.measure!)!.push(note);
   }
 
   const sortedMeasureNumbers = Array.from(measureMap.keys()).sort((a, b) => a - b);

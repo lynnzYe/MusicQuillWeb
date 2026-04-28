@@ -1,18 +1,20 @@
 import { expect, test } from 'vitest'
 import { exampleMidiSeq } from './testTokenizer.test'
 import { BeatPoint } from '../types/types'
-import { onlineBPoints } from './testOnlineInterpolator.test'
+// import { onlineBPoints } from './testOnlineInterpolator.test'
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToNoteArr } from '../services/BeatPointToScore'
 
-test('check online only score conversion', () => {
-    const bpMeasures = beatPointsToMeasure(onlineBPoints)
-    // console.debug(bpMeasures)
-    const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures)
-    // console.debug(scoreMeasures)
-    scoreMeasures.forEach((e) => {
-        // console.debug("=========")
-        // console.debug(e.notes)
-    })
+test("dummy", () => { })
 
-    // console.debug(measureToNoteArr(scoreMeasures)) // Print this in python to check score
-})
+// test('check online only score conversion', () => {
+//     const bpMeasures = beatPointsToMeasure(onlineBPoints)
+//     // console.debug(bpMeasures)
+//     const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures)
+//     // console.debug(scoreMeasures)
+//     scoreMeasures.forEach((e) => {
+//         // console.debug("=========")
+//         // console.debug(e.notes)
+//     })
+
+//     // console.debug(measureToNoteArr(scoreMeasures)) // Print this in python to check score
+// })

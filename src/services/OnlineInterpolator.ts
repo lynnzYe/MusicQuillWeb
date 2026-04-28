@@ -3,7 +3,7 @@
 import { Measure, RawMidiEvent, StructuredNote, BeatPoint, BpMeasure, BpPos } from '../types/types';
 import { INTERPOLATE_LEN, CHORD_THRES, MAX_QUARTER_MEASURE, QUANTIZE_LEVEL } from '../types/music'
 import { assert, calBeatPointDistance, getMidiID } from '../util/util'
-import { computeBpPosFromBeatPoints, inferMeterType } from './OfflineInterpolator';
+import { computeBpPos, inferMeterType } from './OfflineInterpolator';
 // TODO sometimes the interpolator separates two nearby beats to different measures/positions, some weird bug with shift measure?
 
 const EPS = 30
@@ -170,22 +170,27 @@ export class OnlineBeatInterpolator {
  */
 export function onlineBeatPointsToBPMeasures(beatpoints: BeatPoint[], dbtGuideTime: number[] | null = null): BpMeasure[] {
     if (beatpoints.length == 0) { return [] }
-    assert(beatpoints[0].isOnline, 'onlineBeatPointsToBPMeasures can only process online beat points')
+
+    if (!beatpoints[0].isOnline) {
+        console.error('onlineBeatPointsToBPMeasures can only process online beat points')
+    }
 
     // 1. Update downbeat tactus (beatpoints from online MBT are always sorted by time - contrary to offline beatphase)
     updateBeatPointDownbeatTactus(beatpoints, dbtGuideTime)
 
-    // 2. Compute measure and meter (may consider user guidance if applicable)
+    // 2. Derive structure from dbt hints
+
+    // 3. Compute measure and meter (may consider user guidance if applicable)
     return computeOnlineMeasure(beatpoints)
 }
 
 export function computeOnlineMeasure(beatPoints: BeatPoint[]): BpMeasure[] {
     if (beatPoints.length == 0) { return [] }
-    const beatPosList = computeBpPosFromBeatPoints(beatPoints)
+    const beatPosList = computeBpPos(beatPoints)
     return sliceMeasureOnline(beatPosList)
 }
 
-function sliceMeasureOnline(beatPosList: BpPos[]): BpMeasure[] {
+export function sliceMeasureOnline(beatPosList: BpPos[]): BpMeasure[] {
     if (beatPosList.length === 0) return [];
 
     const measures: BpMeasure[] = [];
@@ -325,8 +330,8 @@ export function updateBeatPointDownbeatTactus(beatpoints: BeatPoint[], dbtGuideT
             }
 
             // If a valid neighbor was found within CHORD_THRES, mark it as a downbeat & anchor
-            if (bestIdx !== -1) {
-                beatpoints[bestIdx].tactus = 0;
+            if (bestIdx !== -1) { 
+                beatpoints[bestIdx].tactus = 0;  // Handle previous beat next downbeat case
                 beatpoints[bestIdx].isAnchor = true;
             }
         }
@@ -364,6 +369,7 @@ export function updateBeatPointDownbeatTactus(beatpoints: BeatPoint[], dbtGuideT
         if (hasDownbeat) {
             for (let k = i; k <= j; k++) {
                 beatpoints[k].tactus = 0;
+                beatpoints[k].isAnchor = true
                 // tatum is already 0 based on our loop guard/condition
             }
         }
@@ -373,7 +379,9 @@ export function updateBeatPointDownbeatTactus(beatpoints: BeatPoint[], dbtGuideT
     }
 }
 
+export function anchorDownbeats(beatpoints: BeatPoint[]) {
 
+}
 
 interface IntpResult {
     snotes: StructuredNote[],

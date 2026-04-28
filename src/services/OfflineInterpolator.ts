@@ -36,7 +36,8 @@ import { assert } from '../util/util'
 
 const TIME_GAP_LIMIT = 3000; // maximum IOI for consecutive grouping of same tactus/tatum pairs (larger than this value means two different groups)
 const SEARCH_WINDOW = 150;   // look-ahead IOI for identical tactus/tatum
-
+const TACTUS_MAX_GAP_LIMIT = 500;
+const TACTUS_MIN_GAP_LIMIT = 50;
 
 const getMedian = (arr: number[], fallback = 0) => {
     if (arr.length === 0) return fallback; // Fallback 120bpm
@@ -47,6 +48,14 @@ const getMedian = (arr: number[], fallback = 0) => {
         ? s[mid]
         : (s[mid - 1] + s[mid]) / 2;
 };
+
+function rotateRight(arr: any[], start: number, end: number): void {
+    const target = arr[end];
+    for (let k = end; k > start; k--) {
+        arr[k] = arr[k - 1];
+    }
+    arr[start] = target;
+}
 
 /**
  * Input beat phase can be out of order if naively sort by timestamp (e.g. rolled chords will have next downbeat earlier than prev beat)
@@ -106,137 +115,219 @@ export function createBeatPoints(midiSeq: RawMidiEvent[], beatPhase: number[][])
     return currBpEvents
 }
 
-/**
- * Group adjacent beatPoints into a single beat stamp called `BpPos`
- * @param beatPoints 
- * @returns 
- */
-export function computeBpPosFromBeatPoints(beatPoints: BeatPoint[]): BpPos[] {
-    // Ensure chronological order for the sliding window
-    const sortedBps = sortBeatPoints(beatPoints);
-    const bpPositions: BpPos[] = [];
-
+export function sortBeatPointsByRotation(
+    bps: BeatPoint[],
+    nLookahead: number = 10,
+    timeWindow: number = 200
+): BeatPoint[] {
     let i = 0;
-    while (i < sortedBps.length) {
-        const currentBp = sortedBps[i];
+    const n = bps.length;
+
+    while (i < n - 1) {
+        const curr = bps[i];
+        const nxt = bps[i + 1];
+
+        // Is the current next note a "drop" - earlier beat point, implies measure reset?
+        const nxtIsDrop = (nxt.tactus < curr.tactus) ||
+            (nxt.tactus === curr.tactus && nxt.tatum < curr.tatum);
+
+        let foundIdx = -1;
+        const searchLimit = Math.min(i + 2 + nLookahead, n);
+
+        for (let j = i + 2; j < searchLimit; j++) {
+            const cand = bps[j];
+
+            if (cand.timestamp - curr.timestamp > timeWindow) {
+                break;
+            }
+
+            // Rule 1: Candidate must be a valid musical successor to 'curr'
+            const isValidSuccessor = (cand.tactus > curr.tactus) ||
+                (cand.tactus === curr.tactus && cand.tatum >= curr.tatum);
+
+            if (isValidSuccessor) {
+                // Rule 2: Is it "Better" than our current 'nxt'?
+                if (nxtIsDrop) {
+                    // If next is a drop, any valid successor is better than a drop.
+                    foundIdx = j;
+                    break;
+                } else {
+                    // If next is NOT a drop, only pull candidate if it is strictly earlier than nxt
+                    const isBetterThanNxt = (cand.tactus < nxt.tactus) ||
+                        (cand.tactus === nxt.tactus && cand.tatum < nxt.tatum);
+                    if (isBetterThanNxt) {
+                        foundIdx = j;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (foundIdx !== -1) {
+            rotateRight(bps, i + 1, foundIdx);
+            // Re-check this index to see if another note needs to be pulled in (Python's 'continue')
+            continue;
+        }
+
+        i++;
+    }
+    return bps;
+}
+
+export function sortBeatPointsByMetricalDistance(
+    bps: BeatPoint[],
+    timeWindow = 0.150
+): BeatPoint[] {
+
+    let i = 0
+    const n = bps.length
+
+    while (i < n - 1) {
+        const curr = bps[i]
+
+        // 1. Find all candidates within the time window
+        const candidates: { idx: number, bp: BeatPoint }[] = []
+
+        for (let j = i + 1; j < n; j++) {
+            const dist = bps[j].timestamp - curr.timestamp
+            if (dist < 0) continue
+            if (dist > timeWindow) break
+            candidates.push({ idx: j, bp: bps[j] })
+        }
+
+        if (candidates.length === 0) {
+            i++
+            continue
+        }
+
+        // 2. Score function (same logic as Python)
+        function metricalScore(cp: BeatPoint): [number, number, number, number] {
+
+            const isAfter =
+                (cp.tactus > curr.tactus ||
+                    (cp.tactus === curr.tactus && cp.tatum >= curr.tatum))
+                    ? 0 : 1
+
+            return [isAfter, cp.tactus, cp.tatum, cp.timestamp]
+        }
+
+        // Find best candidate
+        let bestIdx = 0
+        let bestScore = metricalScore(candidates[0].bp)
+
+        for (let k = 1; k < candidates.length; k++) {
+            const score = metricalScore(candidates[k].bp)
+
+            if (compareTuple(score, bestScore) < 0) {
+                bestScore = score
+                bestIdx = k
+            }
+        }
+
+        const actualIdx = candidates[bestIdx].idx
+
+        // 3. Rotate if needed
+        if (actualIdx !== i + 1) {
+            rotateRight(bps, i + 1, actualIdx)
+            continue
+        }
+
+        i++
+    }
+
+    return bps
+}
+
+function compareTuple(a: number[], b: number[]) {
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] < b[i]) return -1
+        if (a[i] > b[i]) return 1
+    }
+    return 0
+}
+
+
+function repairTactusCollapse(sortedBps: BeatPoint[], tactusPerMeasure = 4): BeatPoint[] {
+    if (sortedBps.length === 0) return [];
+
+    // Map over to create a shallow copy (equivalent to Python's copy.copy in this context)
+    const repaired = sortedBps.map(bp => ({ ...bp }));
+    let runningOffset = 0;
+
+    for (let i = 1; i < repaired.length; i++) {
+        const rawPrev = sortedBps[i - 1]; // Use original for comparison
+        const rawCurr = sortedBps[i];
+
+        const timeDiff = rawCurr.timestamp - rawPrev.timestamp;
+        const isTatumReset = (rawCurr.tatum < rawPrev.tatum) ||
+            (rawCurr.tatum === rawPrev.tatum && timeDiff > TACTUS_MIN_GAP_LIMIT && timeDiff < TACTUS_MAX_GAP_LIMIT);
+
+        if (isTatumReset) {
+            if (rawCurr.tactus === rawPrev.tactus) {
+                runningOffset = (runningOffset + 1) % tactusPerMeasure;
+            } else {
+                runningOffset = 0;
+            }
+        }
+
+        if (runningOffset !== 0) {
+            repaired[i].tactus = (rawCurr.tactus + runningOffset) % tactusPerMeasure;
+        }
+    }
+
+    return repaired;
+}
+
+export function computeBpPos(beatPoints: BeatPoint[]): BpPos[] {
+    // 1. Sort by Rotation Heuristic
+    let processedBps = sortBeatPointsByRotation([...beatPoints]);
+    // let processedBps = sortBeatPointsByMetricalDistance([...beatPoints]);
+
+    // 2. Repair Tactus Collapse
+    processedBps = repairTactusCollapse(processedBps);
+
+    const bpPositions: BpPos[] = [];
+    let i = 0;
+    while (i < processedBps.length) {
+        const currentBp = processedBps[i];
         const group: BeatPoint[] = [currentBp];
 
-        // --- 1. Grouping Logic ---
-        // Look ahead to find BeatPoints with same tactus/tatum within the search window
         let j = i + 1;
-        while (j < sortedBps.length) {
-            const nextBp = sortedBps[j];
-            const timeDiff = Math.abs(nextBp.timestamp - sortedBps[j - 1].timestamp);
+        while (j < processedBps.length) {
+            const nextBp = processedBps[j];
+            const timeGap = Math.abs(nextBp.timestamp - processedBps[j - 1].timestamp);
 
-            // Break if the notes are too far apart (Heuristic 1)
-            if (timeDiff > TIME_GAP_LIMIT) break;
+            if (timeGap > TACTUS_MAX_GAP_LIMIT) break;
 
-            // Check if it's the same logical grid position (Heuristic 2)
-            const isSamePosition = nextBp.tactus === currentBp.tactus &&
+            const isSamePos = nextBp.tactus === currentBp.tactus &&
                 nextBp.tatum === currentBp.tatum;
 
-            // Total time distance from the start of the group (Search Window)
-
-            if (isSamePosition) {
+            if (isSamePos) {
                 group.push(nextBp);
                 j++;
             } else {
-                // If it's a different tactus/tatum OR outside 500ms, 
-                // it belongs to a different BpPos group.
                 break;
             }
         }
 
-        // --- 2. Calculate Median Timestamp ---
-        const medianTimestamp = getMedian(group.map(bp => bp.timestamp))
+        // Calculate median timestamp
+        const timestamps = group.map(bp => bp.timestamp).sort((a, b) => a - b);
+        const mid = Math.floor(timestamps.length / 2);
+        const medianTs = timestamps.length % 2 !== 0
+            ? timestamps[mid]
+            : (timestamps[mid - 1] + timestamps[mid]) / 2;
 
-        // Create the BpPos
         bpPositions.push({
             tactus: currentBp.tactus,
             tatum: currentBp.tatum,
             beatpoints: group,
-            timestamp: medianTimestamp,
-            isAnchor: group.some(e => e.isAnchor)
+            timestamp: medianTs,
+            isAnchor: group.some(bp => bp.isAnchor)
         });
 
-        // Move pointer to the start of the next group
         i = j;
     }
-
-    return bpPositions
-}
-
-/**
- * [old logic] - this is when we frustrated about how to reconcile two independent beat phase prediction results
- * Given list of beat stamps (BpPos), we want to know the boundaries of each measure & its meter
- * @deprecated
- * @param bpPositions 
- * @returns 
- */
-export function sliceIntoMeasures(bpPositions: BpPos[]): BpMeasure[] {
-    if (bpPositions.length === 0) return [];
-
-    // 1. Pre-calculate global median milliseconds per beat (msPB) for stability in sparse sections
-    const beatGaps: number[] = [];
-    const tmpAnchors = bpPositions.filter(p => p.tatum === 0); // Compute tempo estimate on the tactus level
-
-    for (let i = 1; i < tmpAnchors.length; i++) {
-        const prev = tmpAnchors[i - 1];
-        const curr = tmpAnchors[i];
-        // Only calculate within the same measure to avoid resets
-        // and only use notes that fall exactly on a tactus (tatum 0)
-        if (curr.tactus > prev.tactus && curr.tatum === 0 && prev.tatum === 0) {
-            const numBeats = curr.tactus - prev.tactus;
-            const msPB = (curr.timestamp - prev.timestamp) / numBeats;
-            beatGaps.push(msPB);
-        }
-        // console.debug(prev.tactus, prev.tatum, curr.tactus, curr.tatum)
-    }
-
-    const measures: BpMeasure[] = [];
-    let currentMeasurePos: BpPos[] = [];
-    if (beatGaps.length == 0) {
-        console.warn("Did not find appropriate tactus-level anchors for tempo reference! This should not happen. Setting Ms/beat to 1000ms and will have severe implications.")
-    }
-    const globalMsPB = getMedian(beatGaps, 1000); // default 60 bpm - handle the case when there's a beat and no note-on events
-    // console.debug("Ms per tactus:", globalMsPB)
-
-    // 2. Slice and Infer Meter (assume clean sorted beat positions -> next.tactus < curr.tactus always mean a new measure started)
-    // console.debug("Bp:", bpPositions)
-    for (let i = 0; i < bpPositions.length; i++) {
-        const curr = bpPositions[i];
-        const next = bpPositions[i + 1];
-        currentMeasurePos.push(curr);
-
-        const isLastInMeasure = !next || next.tactus < curr.tactus; // This is a strict less-than relationship!!!!!
-        if (isLastInMeasure) {
-            let inferredUpper = curr.tactus + 1; // TS numerator cannot be smaller than the predicted tactus
-            if (next) {
-                // How much time is left after the last note until the next measure starts?
-                // We normalize the current note to its "ideal" integer beat timestamp
-                // to prevent tatum offsets from bloating the gap.
-                const currTactusBaseTime = curr.timestamp - (curr.tatum > 0 ? (curr.tatum / 24) * globalMsPB : 0);
-                const gapTime = next.timestamp - currTactusBaseTime;
-
-                // Beats in gap = round(Time / msPB). 
-                // e.g. If last note is at tactus 2 and next downbeat is 2.1s away @ 60bpm,
-                // beatsInGap is 2. Total beats = 2 (curr tactus) + 2 (gap) = 4.
-                const beatsInGap = Math.round(gapTime / globalMsPB);
-                inferredUpper = Math.max(curr.tactus + 1, beatsInGap);
-            } else {
-                // Assume no time signature change
-                inferredUpper = measures.at(-1).meter[0]
-            }
-
-            measures.push({
-                bpPositions: [...currentMeasurePos],
-                meter: [inferredUpper, 4], // 4 denominator is a place holder. can change later based on tatum distribution
-                nTactus: inferredUpper,
-            });
-            currentMeasurePos = [];
-        }
-    }
-    return measures
+    return bpPositions;
 }
 
 export function inferMeterType(bpPosList: BpPos[]): number {
@@ -267,9 +358,10 @@ export function inferMeterType(bpPosList: BpPos[]): number {
  * Determine if it's simple or compound meter for each measure
  * - All grouped measures assumed to have denominator = 4, numerator in {1, 2, 3, 4, 5}
  * @param measures 
+ * @deprecated
  * @returns 
  */
-export function refineMeter(measures: BpMeasure[]): BpMeasure[] {
+export function refineMeterOld(measures: BpMeasure[]): BpMeasure[] {
     // 1. Group contiguous measures with the same numerator
     const groups: BpMeasure[][] = [];
     if (measures.length === 0) return [];
@@ -321,6 +413,73 @@ export function refineMeter(measures: BpMeasure[]): BpMeasure[] {
     });
 }
 
+export function refineMeter(measures: BpMeasure[]): BpMeasure[] {
+    if (measures.length === 0) return [];
+
+    const refined: BpMeasure[] = [];
+    // Assume simple (4/4) unless the first measure provides a strong mandate
+    let lastIsCompound = false;
+
+    for (const m of measures) {
+        let simpleVotes = 0;
+        let compoundVotes = 0;
+        const num = m.meter[0];
+
+        for (const pos of m.bpPositions) {
+            const t = pos.tatum;
+            if (t === 0) continue; // Downbeat provides no subdivisional info
+
+            // --- Compound Logic (8ths at 0, 8, 16) ---
+            if (t % 8 === 0) {
+                compoundVotes += 3;
+            }
+
+            // --- Simple Logic (16ths at 0, 6, 12, 18) ---
+            // 12 is the half-tactus point (shared between simple and compound)
+            if (t % 6 === 0 && t % 12 !== 0) {
+                simpleVotes += 2;
+            } else if (t % 12 === 0) {
+                // If it's a 12, it's shared, but usually implies simple time 
+                // in standard performance.
+                simpleVotes += 0.5;
+            }
+        }
+
+        // --- Decision Logic with Hysteresis ---
+
+        // 1. Calculate if there is a "Strong" mandate to switch
+        const strongCompound = compoundVotes > (simpleVotes * 2);
+        const strongSimple = simpleVotes > (compoundVotes * 2);
+
+        let currentIsCompound: boolean;
+
+        // 2. Determine current state based on previous measure
+        if (lastIsCompound) {
+            // If the previous measure was compound, stay compound 
+            // unless simple evidence is overwhelmingly stronger.
+            currentIsCompound = !strongSimple;
+        } else {
+            // If the previous measure was simple, stay simple 
+            // unless compound evidence is overwhelmingly stronger.
+            currentIsCompound = strongCompound;
+        }
+
+        // 3. Apply the meter (3n/8 for compound, n/4 for simple)
+        if (currentIsCompound) {
+            m.meter = [num * 3, 8];
+            m.nTactus = num * 3; // Keep nTactus synced if necessary
+        } else {
+            m.meter = [num, 4];
+            m.nTactus = num;
+        }
+
+        lastIsCompound = currentIsCompound;
+        refined.push(m);
+    }
+
+    return refined;
+}
+
 export function groupMeasures(measures: BpMeasure[]): BpMeasure[][] {
     const segments: BpMeasure[][] = [];
     if (measures.length === 0) return [];
@@ -341,176 +500,6 @@ export function groupMeasures(measures: BpMeasure[]): BpMeasure[][] {
     return segments
 }
 
-export function accumulateSegmentPhase(segment: BpMeasure[]): BpMeasure[] {
-    const beatsPerMeasure = segment[0].meter[0];
-
-    // Flatten all BpPos in this segment for easier index calculation
-    const allPos = segment.flatMap(m => m.bpPositions);
-    if (allPos.length === 0) return segment;
-
-    // 1. Find the first "Anchor" or first downbeat (tactus 0) to use as our zero-point
-    let anchorIdx = allPos.findIndex(p => p.beatpoints.some(bp => bp.isAnchor));
-    // if (anchorIdx != -1) {
-    //     console.debug("Found anchor point", anchorIdx)
-    // }
-
-    // Fallback: If no explicit anchor, find the first tactus 0
-    if (anchorIdx === -1) {
-        anchorIdx = allPos.findIndex(p => p.tactus === 0);
-    }
-
-    //////
-    /// TODO @Bmois: how to use anchor correctly for downbeat maybe yes, use anchor as the first downbeat.
-    //////
-
-    // Final Fallback: Just use the very first note
-    if (anchorIdx === -1) anchorIdx = 0;
-
-    const globalIndices = new Array(allPos.length);
-    globalIndices[anchorIdx] = 0;
-
-    // 2. Walk Forward from anchor
-    for (let i = anchorIdx + 1; i < allPos.length; i++) {
-        const prev = allPos[i - 1];
-        const curr = allPos[i];
-        const dist = calculateTactusDistance(prev.tactus, curr.tactus, beatsPerMeasure);
-        // console.debug("tactus dist:", dist, prev.tactus, curr.tactus)
-        globalIndices[i] = globalIndices[i - 1] + dist;
-    }
-
-    // 3. Walk Backward from anchor
-    for (let i = anchorIdx - 1; i >= 0; i--) {
-        const next = allPos[i + 1];
-        const curr = allPos[i];
-        // Distance is negative when walking backwards
-        const dist = calculateTactusDistance(curr.tactus, next.tactus, beatsPerMeasure);
-        globalIndices[i] = globalIndices[i + 1] - dist;
-    }
-    // console.debug("Global indices", globalIndices)
-
-    // 4. Update the _global tactus in the original structure
-    let posPtr = 0;
-    return segment.map(measure => ({
-        ...measure,
-        bpPositions: measure.bpPositions.map(pos => {
-            const newPos = { ...pos, _globalTactus: globalIndices[posPtr] };
-            posPtr++;
-            return newPos;
-        })
-    }));
-}
-
-/**
- * Calculate the number of beats elapsed in between two consecutive (different) tactus (from beatPos)
- * - assumes prev and curr at adjacent or same measure, i.e. no empty measure! else this function will fail
- * @param prev 
- * @param curr 
- * @param beatsPerMeasure 
- * @returns 
- */
-function calculateTactusDistance(prev: number, curr: number, beatsPerMeasure: number): number {
-    assert(prev < beatsPerMeasure)
-    assert(curr < beatsPerMeasure)
-    if (prev == curr) { return 0 }
-    if (curr > prev) {
-        return curr - prev; // same measure: curr - prev, cross measure: nMeasure + curr - prev
-    } else {
-        // Crossed at least one measure boundary
-        const prevBeatResid = beatsPerMeasure - prev
-        // e.g. 4/4: prev 2, curr 1 -> (4 - 2) + 1 = 3 beats
-        return (beatsPerMeasure - prev) + curr;
-    }
-}
-
-/**
- * Given measures grouped by meters, accumulate global tactus index for uniform phase shift if applicable
- * @param measures 
- * @returns 
- */
-export function globalTactusToRestructuredMeasure(groups: BpMeasure[][]): BpMeasure[] {
-    if (groups.length === 0) return [];
-
-    const result: BpMeasure[] = [];
-
-    groups.forEach((group, groupIdx) => {
-        if (group.length === 0) return;
-
-        const meter = group[0].meter;
-        const beatsPerMeasure = meter[0];
-        const allPos = group.flatMap(m => m.bpPositions);
-        if (allPos[0]._globalTactus == null) {
-            console.error("globalTactusToRestructuredMeasure but _globalTactus is empty! cannot calibrate")
-        }
-
-        // Sort by global tactus just in case
-        allPos.sort((a, b) => (a._globalTactus ?? 0) - (b._globalTactus ?? 0));
-
-        let currentMeasurePos: BpPos[] = [];
-
-        // Find the "logical start" of the first measure in this group
-        // This handles cases where the first note is not at the start of a bar
-        let firstTactus = allPos[0]._globalTactus ?? 0;
-        let currentBarStart = Math.floor(firstTactus / beatsPerMeasure) * beatsPerMeasure;
-        // console.debug("First Tactus:", firstTactus, currentBarStart)
-
-        for (let i = 0; i < allPos.length; i++) {
-            const pos = allPos[i];
-            const t = pos._globalTactus ?? 0;
-
-            // If we've crossed into a new bar boundary
-            if (t >= currentBarStart + beatsPerMeasure) {
-                if (currentMeasurePos.length > 0) {
-                    result.push({
-                        bpPositions: currentMeasurePos,
-                        meter: [...meter],
-                        nTactus: group[0].nTactus
-                    });
-                }
-                currentMeasurePos = [];
-                // Slide the bar window forward
-                currentBarStart = Math.floor(t / beatsPerMeasure) * beatsPerMeasure;
-            }
-
-            // Update the local tactus to be 0-indexed for the new measure
-            const localTactus = t - currentBarStart;
-            currentMeasurePos.push({
-                ...pos,
-                tactus: localTactus
-            });
-        }
-
-        // --- Handle the "Trailing Fragment" at the end of the group ---
-        if (currentMeasurePos.length > 0) {
-            const isLastGroup = groupIdx === groups.length - 1;
-
-            if (!isLastGroup) {
-                // There is a subsequent meter change.
-                // We must adjust the meter of this fragment measure.
-                const actualBeats = currentMeasurePos[currentMeasurePos.length - 1].tactus + 1;
-
-                console.info(`Meter change shift detected. Adjusting fragment measure to ${actualBeats}/${meter[1]}`);
-
-                result.push({
-                    bpPositions: currentMeasurePos,
-                    meter: [actualBeats, meter[1]],
-                    nTactus: actualBeats
-                });
-            } else {
-                // If it's the very last measure of the song, 
-                // it's okay to leave it with the original meter even if incomplete.
-                result.push({
-                    bpPositions: currentMeasurePos,
-                    meter: [...meter],
-                    nTactus: group[0].nTactus
-                });
-            }
-        }
-    });
-
-    return result;
-}
-
-
 /**
  * Provide a preliminary quantization from the prediction result (with meter info, beat phase sorted)
  * @param beatPoints 
@@ -518,29 +507,13 @@ export function globalTactusToRestructuredMeasure(groups: BpMeasure[][]): BpMeas
  */
 export function precomputeBeatGrid(beatPoints: BeatPoint[]) {
     if (beatPoints.length == 0) return []
-    const beatPosList = computeBpPosFromBeatPoints(beatPoints)
+    const beatPosList = computeBpPos(beatPoints)
     // console.debug("precompute measure, beatposlist:", beatPosList)
     // let measures = refineMeter(sliceIntoMeasures(beatPosList))
     const measures = sliceOfflineMeasures(beatPosList)
     return refineMeter(measures)
 }
 
-
-/**
- * Given refined measures, find anchor points and determine the optimal measure phase shift
- * 1. BpPos.isAnchor tells whether current BpPos is a downbeat or not
- * 2. When there's a meter change, prioritize the meter change so that phase after the meter change is not shifted (if no anchor points around that group)
- * @param measures 
- * @returns (segments of measures with the same meter)
- */
-export function calibrateGlobalPhase(measures: BpMeasure[]): BpMeasure[] {
-    // 1. Group measures into segments of the same meter
-    const segments = groupMeasures(measures)
-
-    // 2. Process each segment
-    const processedSegments = segments.map(segment => accumulateSegmentPhase(segment));
-    return globalTactusToRestructuredMeasure(processedSegments)
-}
 
 
 
@@ -550,119 +523,12 @@ export function calibrateGlobalPhase(measures: BpMeasure[]): BpMeasure[] {
  * 2. Obtain BeatPos from both sides with a certain overlap percent.
  * 3. Reconcile phase mismatch for the region bounded by anchor points.
  * 4. Perform standard phase/meter inference for the rest of the two segments
+ * 
+ * - Removed, as we moved to streaming approach with overlapping chunk
+ * - No need to reconcile offline predictions anymore!
+ * - still need to reconcile with online results.
  *************************************************************************/
 
-/**
- * Main Entry for the V2 Algorithm.
- * @param past 
- * @param curr 
- */
-function reconcileBeatPhasePrediction(past: BpPos[], curr: BpPos[]) {
-    const [pastMatchIdx, currMatchEnd] = matchBpPos(past, curr)
-    // past BpPos should be a reversible transformation of corrected measures to BeatPoints <-> bpPos
-    const pastBpMeasures = calibrateGlobalPhase(refineMeter(sliceIntoMeasures(past))) // Work with calibrated clean measures
-    // curr BpPos may be noisy and that's fine
-    const currBpMeasures = calibrateGlobalPhase(refineMeter(sliceIntoMeasures(curr)))
-
-
-    // Create mapping from BpPos to precomuted meter
-    const pastPosToMeasure = new Map<BpPos, BpMeasure>();
-    pastBpMeasures.forEach(m => {
-        m.bpPositions.forEach(p => pastPosToMeasure.set(p, m));
-    });
-
-    const currPosToMeter = new Map<BpPos, BpMeasure>();
-    currBpMeasures.forEach(m => {
-        m.bpPositions.forEach(p => currPosToMeter.set(p, m));
-    });
-
-    const [leftAnchor, rightAnchor] = findNearestAnchors(pastPosToMeasure, currPosToMeter, past, curr, pastMatchIdx, currMatchEnd)
-
-    // Reconcile phase conflict for BpPos in between two Anchor points - update BpPos tactus with phase correction.
-    const reconciledBpPosList = reconcileAnchors(past, curr, pastPosToMeasure.get(leftAnchor.pos).nTactus, [pastMatchIdx, past.length - pastMatchIdx], leftAnchor, rightAnchor)
-    const finalMeasure = refineMeter(sliceIntoMeasures(reconciledBpPosList))
-    return finalMeasure
-}
-
-/**
- * Reconciles the phase between two anchors.
- * Logic:
- * 1. Calculate shift needed to align Past to Curr.
- * 2. If both are User anchors, we accept a "jump" (Rejection case).
- * 3. Otherwise, we propagate the "trusted" phase.
- */
-function reconcileAnchors(
-    past: BpPos[],
-    curr: BpPos[],
-    nTactus: number,  // All BpPos in this zone are guaranteed same meter / same nTactus 
-    match: [number, number],
-    leftAnchor: AnchorResult,
-    rightAnchor: AnchorResult
-): BpPos[] {
-    const [pastMatchIdx, matchLen] = match;
-    // TODO @Bmois maybe instead of nnotes, choose the nearst beatpoint with tatum=0 to avoid tatum-level phase difference
-
-    // --- 1. Majority Vote for Phase Difference ---
-    const diffVotes = new Map<number, number>();
-    let tatumInconsistencyCount = 0;
-
-    for (let i = 0; i < matchLen; i++) {
-        const p = past[pastMatchIdx + i];
-        const c = curr[i];
-
-        // Sanity Check: Tatum should ideally be identical
-        if (p.tatum !== c.tatum) {
-            tatumInconsistencyCount++;
-        }
-
-        // Calculate modular diff: (New - Old + N) % N
-        const diff = (c.tactus - p.tactus + nTactus) % nTactus;
-        diffVotes.set(diff, (diffVotes.get(diff) || 0) + 1);
-    }
-
-    // Determine the "Winner" phase difference
-    const phaseDiff = [...diffVotes.entries()]
-        .sort((a, b) => b[1] - a[1])[0][0];
-
-    // --- 2. Debugging Logs ---
-    if (diffVotes.size > 1) {
-        console.warn(`[Phase Conflict] Inconsistent tactus shifts found in overlap:`,
-            Object.fromEntries(diffVotes));
-    }
-    if (tatumInconsistencyCount > 0) {
-        console.warn(`[Tatum Conflict] ${tatumInconsistencyCount}/${matchLen} points in overlap have different tatum values.`);
-    }
-
-    // --- 3. Priority Logic ---
-    // Both are User Anchors: Reject shift, accept the "jump"
-    if (leftAnchor.type === 'user' && rightAnchor.type === 'user' && phaseDiff !== 0) {
-        console.info("Conflict: Both sides have User Anchors. Preserving both as-is (Measure Jump).");
-        return [...past.slice(0, pastMatchIdx), ...curr];
-    }
-
-    // Right is User: Shift Past to match New
-    if (rightAnchor.type === 'user' && leftAnchor.type !== 'user') {
-        if (phaseDiff !== 0) {
-            console.info(`Prioritizing Right User Anchor: Shifting past by ${phaseDiff}`);
-            for (let i = leftAnchor.index; i < pastMatchIdx; i++) {
-                past[i].tactus = (past[i].tactus + phaseDiff) % nTactus;
-            }
-        }
-        return [...past.slice(0, pastMatchIdx), ...curr];
-    }
-
-    // Left is User or Default: Shift New to match Past
-    if (phaseDiff !== 0) {
-        console.info(`Prioritizing Left context/Anchor: Shifting new sequence by -${phaseDiff}`);
-        const negativeShift = (nTactus - phaseDiff) % nTactus;
-        for (let i = 0; i < curr.length; i++) {
-            curr[i].tactus = (curr[i].tactus + negativeShift) % nTactus;
-        }
-    }
-
-    // Stitch: Past leading-up-to-overlap + New (which now aligns with past)
-    return [...past.slice(0, pastMatchIdx), ...curr];
-}
 interface AnchorResult {
     index: number;
     pos: BpPos;
@@ -746,72 +612,14 @@ export function findNearestAnchors(
 }
 
 /**
- * Finds the overlapping indices between the existing history and the new model output.
- * @returns [startIdxPast, endIdxCurr] representing the bounds of the overlap.
- */
-function matchBpPos(past: BpPos[], curr: BpPos[]): [number, number] | null {
-    if (past.length === 0 || curr.length === 0) return null;
-
-    // We search backwards from the end of 'past' to find the first note of 'curr'
-    // but within a reasonable time window to avoid matching notes from 5 minutes ago.
-    const firstCurr = curr[0];
-    const SEARCH_THRESHOLD = 2000; // 2 seconds
-
-    let pastMatchIdx = -1;
-    for (let i = past.length - 1; i >= 0; i--) {
-        const p = past[i];
-        const timeDiff = Math.abs(p.timestamp - firstCurr.timestamp);
-
-        // Match if: same time, same tatum
-        if (timeDiff < 50 && p.tatum === firstCurr.tatum) {
-            pastMatchIdx = i;
-            break;
-        }
-
-        if (firstCurr.timestamp - p.timestamp > SEARCH_THRESHOLD) break;
-    }
-
-    if (pastMatchIdx === -1) {
-        console.warn("matchBpPos but did not find a matching BpPos from the past")
-        return null
-    };
-
-    // Verify the sequence forward to find how far the overlap goes
-    let currMatchEnd = 0;
-    while (
-        pastMatchIdx + currMatchEnd < past.length &&
-        currMatchEnd < curr.length
-    ) {
-        const p = past[pastMatchIdx + currMatchEnd];
-        const c = curr[currMatchEnd];
-
-        // If the model changed the tatum, the "Matching Engine" fails 
-        // This triggers the "Rejection" case.
-        if (p.tatum !== c.tatum || Math.abs(p.timestamp - c.timestamp) > 50) {
-            console.debug("matchBpPos Triggered Rejection logic - tatum different!")
-            break;
-        }
-        currMatchEnd++;
-    }
-
-    return [pastMatchIdx, currMatchEnd];
-}
-
-/**
  * Convert BeatPoints to clean measures
  * @param beatPoints 
  */
 export function offlineBeatPointsToBPMeasures(beatPoints: BeatPoint[]): BpMeasure[] {
     // console.debug("Start offline beat points conversion", beatPoints)
     const measures = precomputeBeatGrid(beatPoints)
-
-    // Below logic are legacy - when we need to reconcile independent beat phase predictions
-    // const segments = groupMeasures(measures)
-    // const processedSegments = segments.map(segment => accumulateSegmentPhase(segment)); // now only one anchor is used.
-    // return globalTactusToRestructuredMeasure(processedSegments)
     return measures
 }
-
 
 
 //////////////////////////////////////////////
@@ -821,77 +629,100 @@ export function offlineBeatPointsToBPMeasures(beatPoints: BeatPoint[]): BpMeasur
 export function sliceOfflineMeasures(bpPositions: BpPos[]): BpMeasure[] {
     if (bpPositions.length === 0) return [];
 
-    // 1. Pre-calculate global median milliseconds per beat (msPB) for stability in sparse sections
+    const TACTUS_MAX_GAP_LIMIT = 500; // Match your global constant
+
+    // 1. Calculate Global Tempo (Seconds/Milliseconds per Beat)
     const beatGaps: number[] = [];
-    const tmpAnchors = bpPositions.filter(p => p.tatum === 0); // Compute tempo estimate on the tactus level
+    const tmpAnchors = bpPositions.filter(p => p.tatum === 0);
 
     for (let i = 1; i < tmpAnchors.length; i++) {
         const prev = tmpAnchors[i - 1];
         const curr = tmpAnchors[i];
-        // Only calculate within the same measure to avoid resets
-        // And assume stable tempo on the tactus level (ignore tatum level)
-        if (curr.tactus > prev.tactus && curr.tatum === 0 && prev.tatum === 0) {
+        if (curr.tactus > prev.tactus) {
             const numBeats = curr.tactus - prev.tactus;
-            const msPB = (curr.timestamp - prev.timestamp) / numBeats;
-            beatGaps.push(msPB);
+            beatGaps.push((curr.timestamp - prev.timestamp) / numBeats);
         }
-        // console.debug(prev.tactus, prev.tatum, curr.tactus, curr.tatum)
-    }
-    if (beatGaps.length == 0) {
-        console.warn("Did not find appropriate tactus-level anchors for tempo reference! This should not happen. Setting Ms/beat to 1000ms and will have severe implications.")
     }
 
-    const globalMsPB = getMedian(beatGaps, 1000);
+    // Fallback to 1000ms (1 beat per second) if no anchors found
+    const globalSpb = beatGaps.length > 0 ? getMedian(beatGaps) : 1000;
 
-    // --- 2. Group into Measures ---
-    // A new measure starts whenever tactus resets (next.tactus < curr.tactus)
-    const measureGroups: BpPos[][] = [];
-    let currentGroup: BpPos[] = [];
+    const measures: BpMeasure[] = [];
+    let currMeasurePos: BpPos[] = [];
+    const ambiguousIndices: number[] = []; // Stack for backfilling
 
     for (let i = 0; i < bpPositions.length; i++) {
         const curr = bpPositions[i];
-        const next = bpPositions[i + 1];
-        currentGroup.push(curr);
+        const nextBp = bpPositions[i + 1] || null;
+        currMeasurePos.push(curr);
 
-        if (!next || next.tactus < curr.tactus) {
-            measureGroups.push(currentGroup);
-            currentGroup = [];
+        // --- 1. End of Measure Detection ---
+        let isNewMeasure = false;
+        if (!nextBp) {
+            isNewMeasure = true;
+        } else if (
+            nextBp.tactus < curr.tactus ||
+            (nextBp.tactus === curr.tactus && nextBp.tatum < curr.tatum) ||
+            (nextBp.tactus === curr.tactus && nextBp.tatum === curr.tatum &&
+                (nextBp.timestamp - curr.timestamp) > TACTUS_MAX_GAP_LIMIT)
+        ) {
+            isNewMeasure = true;
+        }
+
+        if (!isNewMeasure) continue;
+
+        // --- 2. Local Meter Inference ---
+        let inferredUpper = 0;
+        if (nextBp && (nextBp.timestamp - curr.timestamp) <= TACTUS_MAX_GAP_LIMIT) {
+            // Adjust current timestamp to the start of the beat if it was at a tatum offset
+            const tatumOffset = curr.tatum > 0 ? (curr.tatum / 24.0) * globalSpb : 0;
+            const currBaseTime = curr.timestamp - tatumOffset;
+            const gapTime = nextBp.timestamp - currBaseTime;
+
+            // Round to nearest integer beat, constrained between (max_seen + 1) and 5
+            inferredUpper = Math.max(curr.tactus + 1, Math.min(5, Math.round(gapTime / globalSpb)));
+        }
+
+        // Create the measure object
+        const mIdx = measures.length;
+        measures.push({
+            bpPositions: [...currMeasurePos],
+            meter: [inferredUpper, 4],
+            nTactus: inferredUpper,
+            _isOnline: false
+        });
+        currMeasurePos = [];
+
+        // --- 3. Backfill Logic ---
+        if (inferredUpper === 0) {
+            ambiguousIndices.push(mIdx);
+        } else {
+            // Fill all previous measures that were waiting for a valid meter
+            while (ambiguousIndices.length > 0) {
+                const idx = ambiguousIndices.pop()!;
+                measures[idx].meter = [inferredUpper, 4];
+                measures[idx].nTactus = inferredUpper;
+            }
         }
     }
 
-    // --- 3. Infer Meter and Construct BpMeasures ---
-    const measures: BpMeasure[] = [];
+    // --- 4. Final Cleanup ---
+    // Handle edge case where the piece ends with ambiguous measures
+    if (ambiguousIndices.length > 0 && measures.length > ambiguousIndices.length) {
+        // Find the index of the last valid measure before the ambiguous block
+        const lastValidIdx = ambiguousIndices[0] - 1;
+        const fallbackMeter = lastValidIdx >= 0 ? measures[lastValidIdx].meter : [4, 4];
 
-    for (let i = 0; i < measureGroups.length; i++) {
-        const currentPosList = measureGroups[i];
-        const nextMeasureList = measureGroups[i + 1];
-
-        const maxTactusInMeasure = Math.max(...currentPosList.map(p => p.tactus));
-        let inferredNTactus: number;
-
-        if (nextMeasureList) {
-            // Measure duration = Start of Next Measure - Start of Current Measure
-            const measureDuration = nextMeasureList[0].timestamp - currentPosList[0].timestamp;
-
-            // Raw estimate: how many beats fit in that duration?
-            const estimatedBeats = Math.round(measureDuration / globalMsPB);
-
-            // Constraint: nTactus must be at least (maxTactus + 1)
-            inferredNTactus = Math.max(maxTactusInMeasure + 1, estimatedBeats);
-        } else {
-            // Last measure: use the meter of the previous measure, 
-            // or fall back to maxTactus + 1 if it's the only measure.
-            inferredNTactus = measures.length > 0
-                ? measures[measures.length - 1].nTactus
-                : maxTactusInMeasure + 1;
+        for (const idx of ambiguousIndices) {
+            measures[idx].meter = [fallbackMeter[0], fallbackMeter[1]];
+            measures[idx].nTactus = fallbackMeter[0];
         }
-
-        measures.push({
-            bpPositions: currentPosList,
-            meter: [inferredNTactus, 4], // 4 as placeholder denominator
-            nTactus: inferredNTactus,
-            _isOnline: false
-        });
+    } else if (ambiguousIndices.length === measures.length) {
+        // Everything was ambiguous (unlikely but possible)
+        for (const m of measures) {
+            m.meter = [4, 4];
+            m.nTactus = 4;
+        }
     }
 
     return measures;
