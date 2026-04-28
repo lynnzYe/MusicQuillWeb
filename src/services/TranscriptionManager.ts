@@ -1,3 +1,4 @@
+import { estimateGlobalKeySignature } from '../model/KeyFinder';
 import { RawMidiEvent, BeatPoint, ScoreState, ModelStatus } from '../types/types';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore';
 import { DurUpdateDict } from './OnlineInterpolator';
@@ -108,6 +109,8 @@ export class TranscriptionManager {
                     }
 
                     hasChanges = true;
+                } else {
+                    console.warn("Did not find existing beatpoint wtih id:", id)
                 }
             }
         }
@@ -173,7 +176,8 @@ export class TranscriptionManager {
         if (!this.onScoreUpdate) return;
         // const copyPoints = structuredClone(this.beatPoints); // This will prevent duration update!!
         const bpMeasures = beatPointsToMeasure(this.beatPoints);
-        const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures);
+        const keySig = estimateGlobalKeySignature(this.rawOnsetEvents) // One global key signature per performance. 
+        const scoreMeasures = bpMeasureToScoreMeasures(bpMeasures, keySig);
         const score = measureToScoreState(scoreMeasures);
 
         this.onScoreUpdate(score);

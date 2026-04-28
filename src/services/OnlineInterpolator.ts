@@ -305,7 +305,7 @@ export function onlineBeatPointsToBPMeasures(beatpoints: BeatPoint[], dbtGuideTi
     if (beatpoints.length == 0) { return [] }
 
     if (!beatpoints[0].isOnline) {
-        console.error('onlineBeatPointsToBPMeasures can only process online beat points')
+        console.error('ERRPR: onlineBeatPointsToBPMeasures can only process online beat points (may ignore this if in test mode)')
     }
     // console.debug("Online beat poitns:", beatpoints)
 

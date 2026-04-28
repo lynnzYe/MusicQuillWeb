@@ -4,7 +4,7 @@ import { Measure, ScoreState, StructuredNote } from "../types/types";
 const DIVISIONS = 480;
 
 // Semantic Colors for UI Feedback in Notation
-const COLOR_ON_BEAT = "#5954c1";   // Indigo
+const COLOR_ON_BEAT = "#454274a1";   // Indigo
 const COLOR_OFFLINE_FIX = "#000000"; // Amber
 const COLOR_PERFECT = "#000000";    // Emerald (Both)
 const COLOR_DEFAULT = "#6e6e6e";
@@ -146,6 +146,7 @@ function createNoteXml(note: StructuredNote, duration: number, isChord: boolean,
     <pitch><step>${step}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${octave}</octave></pitch>
     <duration>${Math.round(duration)}</duration>
     <voice>${voice}</voice>
+    <type color="${noteColor}">${type}</type>
     <type>${type}</type>`;
   for (let i = 0; i < dots; i++) xml += '<dot/>';
   xml += `<staff>${staff}</staff></note>`;

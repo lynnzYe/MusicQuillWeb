@@ -3,6 +3,7 @@ import { assert, getMidiID, METER_TO_TACTUS, ONLINE_METER_TO_TACTUS } from "../u
 import { offlineBeatPointsToBPMeasures } from "./OfflineInterpolator";
 import { onlineBeatPointsToBPMeasures } from "./OnlineInterpolator";
 
+const GAP_THRESHOLD = 0.25; // rest that has <= this gap will be removed.
 
 export function beatPointsToMeasure(beatPoints: BeatPoint[]): BpMeasure[] {
     if (beatPoints.length == 0) { return [] }
@@ -17,7 +18,7 @@ export function beatPointsToMeasure(beatPoints: BeatPoint[]): BpMeasure[] {
     return [...offlineMeasures, ...onlineMeasures] // Offline should precede as this is the old beat points
 }
 
-export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[]): Measure[] {
+export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[], keySig: number = 0): Measure[] {
     if (bpMeasures.length == 0) { return [] }
     const measures: Measure[] = []
 
@@ -26,7 +27,7 @@ export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[]): Measure[] {
         const m: Measure = {
             timeSignature: measure.meter,
             number: measureIdx + 1,
-            keySignature: 0,
+            keySignature: keySig,
             notes: []
         };
 
@@ -67,33 +68,50 @@ export function bpMeasureToScoreMeasures(bpMeasures: BpMeasure[]): Measure[] {
         // 2. Sort by onset to ensure look-ahead works chronologically
         noteList.sort((a, b) => a.onset - b.onset);
 
-        // 3. Duration Truncation Logic (Chord-aware clipping)
+        // 3. Duration Truncation and Extension Logic
         for (let i = 0; i < noteList.length; i++) {
             const currentNote = noteList[i];
+            // If duration updated, use that. Else apply the heuristic below: extend till next note onset - assume a held note because dur not updated yet.
+            const hasOriginalDuration = currentNote.duration > 0 && currentNote.midiEvent?.offTimeStamp !== undefined;
 
-            // Default ceiling is the end of the measure
-            let maxPossibleEnd = measureTotalQuarters;
+            // Default boundary is the end of the measure
+            let nextOnsetInStaff = measureTotalQuarters;
 
-            // Search for the NEXT unique rhythmic onset for the same pitch/staff
+            // Search for the NEXT unique rhythmic onset for the same staff
             for (let j = i + 1; j < noteList.length; j++) {
                 const nextNote = noteList[j];
 
-                // Skip if it's part of the same "chord" (same onset)
+                // Same onset = same chord. We don't truncate against notes in the same chord.
                 if (nextNote.onset <= currentNote.onset + 0.001) {
-                    continue;
+                    continue; // Here, onset is the quantized metrical position and is thus precise!
                 }
 
-                // If we find a later note with the same pitch and staff, that's our cutoff
+                // Find the next onset in the same staff to determine the gap
                 if (nextNote.staff === currentNote.staff) {
-                    maxPossibleEnd = nextNote.onset;
+                    nextOnsetInStaff = nextNote.onset;
                     break;
                 }
             }
 
-            // Apply the duration clamp
-            const maxAllowedDuration = Math.max(0, maxPossibleEnd - currentNote.onset);
-            if (currentNote.duration > maxAllowedDuration) {
+            const maxAllowedDuration = Math.max(0.125, nextOnsetInStaff - currentNote.onset);
+
+            if (!hasOriginalDuration) {
+                /** * HEURISTIC: No duration info yet. 
+                 * Extend the note to the next onset or measure end.
+                 */
                 currentNote.duration = maxAllowedDuration;
+            } else {
+                /** * CLIPPING: We have duration info. 
+                 * Ensure it doesn't overlap the next note in the same staff.
+                 */
+                const gap = nextOnsetInStaff - (currentNote.onset + currentNote.duration);
+                if (gap > 0 && gap <= GAP_THRESHOLD) {
+                    // "Snap" to next note to eliminate the small rest
+                    currentNote.duration = maxAllowedDuration;
+                } else if (currentNote.duration > maxAllowedDuration) {
+                    // Standard clipping if it actually overlaps
+                    currentNote.duration = maxAllowedDuration;
+                }
             }
         }
 

@@ -36,8 +36,8 @@ import { assert } from '../util/util'
 
 const TIME_GAP_LIMIT = 3000; // maximum IOI for consecutive grouping of same tactus/tatum pairs (larger than this value means two different groups)
 const SEARCH_WINDOW = 150;   // look-ahead IOI for identical tactus/tatum
-const TACTUS_MAX_GAP_LIMIT = 500;
-const TACTUS_MIN_GAP_LIMIT = 50;
+const TACTUS_MAX_GAP_LIMIT = 2000;
+const TACTUS_MIN_GAP_LIMIT = 200;
 
 const getMedian = (arr: number[], fallback = 0) => {
     if (arr.length === 0) return fallback; // Fallback 120bpm
@@ -96,7 +96,9 @@ function sortBeatPoints(beatPoints: BeatPoint[], window: number = SEARCH_WINDOW,
     });
 }
 
+/**@deprecated */
 export function createBeatPoints(midiSeq: RawMidiEvent[], beatPhase: number[][]): BeatPoint[] {
+    console.warn("Deprecated function do not use")
     if (beatPhase.length != midiSeq.length) {
         console.error("createBeatPoints: midiSeq and beatPhase length mismatch!", midiSeq, beatPhase)
         return []
@@ -105,6 +107,7 @@ export function createBeatPoints(midiSeq: RawMidiEvent[], beatPhase: number[][])
     const currBpEvents: BeatPoint[] = midiSeq.map((mid, i) => {
         const [tactus, tatum] = beatPhase[i];
         return {
+            id: null,
             timestamp: mid.timestamp,
             tactus: tactus,
             tatum: tatum,
