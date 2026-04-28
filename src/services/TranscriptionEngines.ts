@@ -1,9 +1,11 @@
 import { BEAT_THRES, DOWNBEAT_THRES } from '../model/OnlineMBT';
 import { RawMidiEvent, BeatPoint, ModelStatus } from '../types/types';
-import { OnlineBeatInterpolator } from './OnlineInterpolator';
+import { OnlineBeatInterpolator, DurUpdateDict } from './OnlineInterpolator';
 import OnlineMBT from '../model/OnlineMBT';
 import OfflineMBT from '../model/OfflineMBT';
 import { HandSeparator } from '../model/HandSeparator';
+import { createBpointID } from '../util/util';
+import { DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES } from 'react';
 
 // --- REALTIME ENGINE (Fast, Stateful) ---
 export class RealtimeEngine {
@@ -64,6 +66,32 @@ export class RealtimeEngine {
         return { newBeatPoints: [], beatProb, downbeatProb }; // No beat yet
     }
 
+    async processOnlineWithSync(event: RawMidiEvent): Promise<{ newBeatPoints: BeatPoint[], durUpdateDict: DurUpdateDict, beatProb: number, downbeatProb: number } | null> {
+        this.currentBlockMidi.push(event); // Push whatever event received - contains note-on, off, cc. 
+        if (event.type !== 'on') return null; // Update per each beat predicted (should be fairly frequent)
+
+        // 1. Predict Beat & Hand (only for note-on event)
+        const [beatProb, downbeatProb] = await this.beatTracker.track(event.timestamp / 1000, event.pitch, event.velocity);
+        this.beatProbs.push(beatProb);
+        this.downbeatProbs.push(downbeatProb);
+
+        event.beatType = (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) ? (downbeatProb > DOWNBEAT_THRES ? 'db' : 'b') : 'n';
+        event.handType = this.handSeparator.classify(event.pitch);
+
+        // 2. If beat detected, process block and return BeatPoints (light weight)
+        if (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES) {
+            const beatPointSync = this.beatInterpolator.processBeatWithSync(event.timestamp, this.currentBlockMidi);
+            this.currentBlockMidi = []; // Reset block after yielding
+            return {
+                newBeatPoints: beatPointSync.beatPoints,
+                durUpdateDict: beatPointSync.durUpdate,
+                beatProb, downbeatProb
+            };
+        }
+
+        return { newBeatPoints: [], durUpdateDict: {}, beatProb, downbeatProb }; // No beat yet
+    }
+
     async dispose() {
         await this.beatTracker.dispose()
     }
@@ -113,6 +141,7 @@ export class RefineEngine {
 
     private beatPhaseToBeatPoints(midiseq: RawMidiEvent[], beatPhase: number[][]): BeatPoint[] {
         return midiseq.map((midiEvent, index) => ({
+            id: createBpointID(midiEvent), // Should result in the same ID as online BPoint's
             timestamp: midiEvent.timestamp,
             tactus: beatPhase[index][0],
             tatum: beatPhase[index][1],

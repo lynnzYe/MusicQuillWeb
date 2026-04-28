@@ -1,5 +1,6 @@
 import { RawMidiEvent, BeatPoint, ScoreState, ModelStatus } from '../types/types';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore';
+import { DurUpdateDict } from './OnlineInterpolator';
 
 const REFINE_DBT_BUFFER_COUNT = 4;
 const REFINE_BUFFER_NOTE_COUNT = 30;
@@ -12,7 +13,8 @@ export class TranscriptionManager {
 
     // Global State (Source of Truth)
     private rawOnsetEvents: RawMidiEvent[] = []; // Ever-increasing list of onset events, cleared upon reset
-    private beatPoints: BeatPoint[] = [];
+    private beatPoints: BeatPoint[] = []; // Needs to be updated as duration gets updated from FastWorker
+    private beatPointMap: Map<string, BeatPoint> = new Map<string, BeatPoint>(); // Needs to be updated as duration gets updated from FastWorker
 
     // Refinement Triggers
     private offlinePtr = 0;
@@ -79,11 +81,44 @@ export class TranscriptionManager {
             this.pendingDownbeatCount++;
         }
 
+        let hasChanges = false; // Whether to trigger score repaint
+        // 1. Process New Points
         if (data.newBeatPoints && data.newBeatPoints.length > 0) {
-            this.beatPoints.push(...data.newBeatPoints);
+            data.newBeatPoints.forEach((bp: BeatPoint) => {
+                this.beatPoints.push(bp);
+                if (bp.id) {
+                    this.beatPointMap.set(bp.id, bp);
+                }
+            });
+            hasChanges = true;
+        }
+
+        // 2. Process Duration Updates for existing points
+        if (data.durUpdateDict) {
+            for (const [id, update] of Object.entries(data.durUpdateDict as DurUpdateDict)) {
+                const existingPoint = this.beatPointMap.get(id);
+
+                if (existingPoint) {
+                    // 1. Update the BeatPoint's duration
+                    existingPoint.duration = update.duration;
+
+                    // 2. Update the nested RawMidiEvent's offTimeStamp
+                    if (existingPoint.midiPtr) {
+                        existingPoint.midiPtr.offTimeStamp = update.offTimeStamp;
+                    }
+
+                    hasChanges = true;
+                }
+            }
+        }
+
+        // Online Inference
+        if (hasChanges) {
+            // console.debug("Data recieved: ", data)
             this.triggerScoreRepaint();
         }
 
+        // Offline Refinement
         if (this.shouldOfflineRefine()) {
             this.requestOfflineRefinement();
         }
@@ -146,6 +181,7 @@ export class TranscriptionManager {
 
     public reset() {
         this.rawOnsetEvents = [];
+        this.beatPointMap.clear();
         this.beatPoints = [];
         this.offlinePtr = 0;
         this.pendingNoteCount = 0;

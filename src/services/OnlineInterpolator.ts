@@ -2,13 +2,28 @@
 
 import { Measure, RawMidiEvent, StructuredNote, BeatPoint, BpMeasure, BpPos } from '../types/types';
 import { INTERPOLATE_LEN, CHORD_THRES, MAX_QUARTER_MEASURE, QUANTIZE_LEVEL } from '../types/music'
-import { assert, calBeatPointDistance, getMidiID } from '../util/util'
+import { assert, calBeatPointDistance, createBpointID, getMidiID } from '../util/util'
 import { computeBpPos, inferMeterType } from './OfflineInterpolator';
 // TODO sometimes the interpolator separates two nearby beats to different measures/positions, some weird bug with shift measure?
 
 const EPS = 30
 
 type MeterType = 'simple' | 'compound'
+
+interface DurUpdate {
+    duration: number;
+    offTimeStamp: number;
+}
+
+export interface DurUpdateDict {
+    [id: string]: DurUpdate;
+}
+
+export interface BeatPointSync {
+    beatPoints: BeatPoint[],
+    durUpdate: DurUpdateDict
+}
+
 
 export class OnlineBeatInterpolator {
     /**
@@ -55,6 +70,99 @@ export class OnlineBeatInterpolator {
         }
     }
 
+
+    /**
+     * This follows the `processBeat` method (see below) but also returns list of beatpoint id where duration (& midi ptr's offset time) needs to be modified.
+     * @param beatTime 
+     * @param midiSegmentEvents 
+     * @param tactusIdx what is the last tactus idx? used for stateful tactus increment for post processing
+     *                  
+     * @returns BeatPoint[]
+     */
+    processBeatWithSync(beatTime: number, midiSegmentEvents: RawMidiEvent[]): BeatPointSync {
+        // BeatTime bounds the latest onset time of all input Segments due to how a block is constructed
+        const bpointList: BeatPoint[] = []
+        const durUpdateDict: DurUpdateDict = {}
+        const prevBeatTime = this.beatTimes.length > 0 ? this.beatTimes.at(-1) : beatTime
+
+        // 1. Check if current segment belongs to the same tactus & tatum as last input
+        if (Math.abs(prevBeatTime - beatTime) < CHORD_THRES) {
+            this.beatTimes.push(beatTime)
+            if (midiSegmentEvents.some(e => e.beatType == 'db')) {
+                // console.debug("reset running tactus!!!!!")
+                this.runningTactusIdx = 0 // Reset tactus to account for downbeat
+            }
+            // This means consecutive beat/downbeat predicted. The note must have tatum=0, tactus=last input (though may get overriden by downbeat logic)
+            for (const event of midiSegmentEvents) {
+                const bpoint: BeatPoint = { id: createBpointID(event), timestamp: event.timestamp, tactus: this.runningTactusIdx, tatum: 0, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus };
+                if (event.type === 'on') {
+                    bpointList.push(bpoint);
+                    this.activeNotes.set(event.pitch, { startTime: event.timestamp, beatPoint: bpoint });
+                } else if (event.type === 'off') {
+                    const [id, durUpdate] = this.retNoteOffUpdate(event, bpoint) // Update past beat points' duration (& midi event's offset time)
+                    durUpdateDict[id] = durUpdate
+                }
+            }
+            return { beatPoints: bpointList, durUpdate: durUpdateDict };
+        }
+
+        // 2. Build beat grid for quantization
+        // - reaching this logic means that current segment contain notes tatum != 0, requires interpolation/quantization
+        const sortedMIDI = [...midiSegmentEvents].sort((a, b) => a.timestamp - b.timestamp);
+        const beatGrid = this.buildBeatGrid(prevBeatTime, beatTime);
+
+        // console.debug("Running tactus:", this.runningTactusIdx, 'global:', this._globalTactus)
+
+        // 3. Loop through each event to quantize the beat
+        for (const event of sortedMIDI) {
+            const t = event.timestamp;
+            let iStart = 0
+            let tactus = this.runningTactusIdx;
+            // Find the interval that bounds current event. In our case it is trivial as there's only one interval
+            for (let i = 0; i < beatGrid.length - 1; i++) {
+                if (beatGrid[i] - EPS < t && t < beatGrid[i + 1] + EPS) { // small error tolerance
+                    iStart = i
+                    break;
+                }
+            }
+            const intervalStart = beatGrid[iStart];
+            const intervalEnd = beatGrid.length > 1 ? beatGrid[iStart + 1] : intervalStart;
+            const intervalDuration = intervalEnd - intervalStart;
+
+            // 2. Compute relative position and quantize
+            const relative = Math.max(0, (t - intervalStart) / intervalDuration);
+            let tatum = 24 * Math.round(relative / this.quantStep()) * this.quantStep();
+            if (tatum == 24) {
+                tactus += 1
+                tatum = 0
+            }
+            if (event.beatType != 'n') {
+                tatum = 0 // Make sure we never have tatum = 1 or something for on beat events
+            }
+            const bpoint: BeatPoint = { id: createBpointID(event), timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus }
+            if (event.type === 'on') {
+                // append the new beatpoint - always corresponds to note on events
+                bpointList.push(bpoint)
+                this.activeNotes.set(event.pitch, { startTime: event.timestamp, beatPoint: bpoint });
+            } else if (event.type === 'off') {
+                const [id, durUpdate] = this.retNoteOffUpdate(event, bpoint)
+                durUpdateDict[id] = durUpdate
+            }
+        }
+        // console.debug("====Running tactus", this.runningTactusIdx, this._globalTactus)
+        const tactusIncrement = bpointList.length >= 1 ? bpointList.at(-1).tactus - this.runningTactusIdx : 0
+        assert(tactusIncrement <= 1, 'beat online interpolator tactus increment can only be 1')
+        this.runningTactusIdx += tactusIncrement
+        this._globalTactus += tactusIncrement
+
+        this.beatTimes.push(beatTime);
+        if (this.beatTimes.length > INTERPOLATE_LEN) {
+            this.beatTimes.shift();
+        }
+
+        return { beatPoints: bpointList, durUpdate: durUpdateDict }
+    }
+
     /**
      * post-process a midi event segment (in between two consecutive beats), and return BeatPoints for Score Transcription
      * NOTICE: tactus labels produced by Online MBT are always continuous - we don't handle FN, hence every beat will "correspond" to a midi event
@@ -79,7 +187,7 @@ export class OnlineBeatInterpolator {
             }
             // This means consecutive beat/downbeat predicted. The note must have tatum=0, tactus=last input (though may get overriden by downbeat logic)
             for (const event of midiSegmentEvents) {
-                const bpoint: BeatPoint = { timestamp: event.timestamp, tactus: this.runningTactusIdx, tatum: 0, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus };
+                const bpoint: BeatPoint = { id: createBpointID(event), timestamp: event.timestamp, tactus: this.runningTactusIdx, tatum: 0, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus };
                 if (event.type === 'on') {
                     bpointList.push(bpoint);
                     this.activeNotes.set(event.pitch, { startTime: event.timestamp, beatPoint: bpoint });
@@ -123,7 +231,7 @@ export class OnlineBeatInterpolator {
             if (event.beatType != 'n') {
                 tatum = 0 // Make sure we never have tatum = 1 or something for on beat events
             }
-            const bpoint: BeatPoint = { timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus }
+            const bpoint: BeatPoint = { id: createBpointID(event), timestamp: t, tactus: tactus, tatum: tatum, isAnchor: false, midiPtr: event, isOnline: true, _globalTactus: this._globalTactus }
             if (event.type === 'on') {
                 // append the new beatpoint - always corresponds to note on events
                 bpointList.push(bpoint)
@@ -146,12 +254,36 @@ export class OnlineBeatInterpolator {
         return bpointList
     }
 
+    /**
+     * @param event 
+     * @param bpoint const, not modified
+     */
     private handleNoteOff(event: RawMidiEvent, bpoint: BeatPoint) {
         const active = this.activeNotes.get(event.pitch);
         if (active != null) {
             active.beatPoint.midiPtr.offTimeStamp = event.timestamp // Update noteoff time for future usage (e.g. offline refinement)
             active.beatPoint.duration = calBeatPointDistance(active.beatPoint, bpoint)
             this.activeNotes.delete(event.pitch);
+        }
+    }
+
+    /**
+     * @param event 
+     * @param bpoint const, not modified
+     * @returns 
+     */
+    private retNoteOffUpdate(event: RawMidiEvent, bpoint: BeatPoint): [string, DurUpdate] {
+        const active = this.activeNotes.get(event.pitch);
+        if (active != null) {
+            const id = active.beatPoint.id
+            assert(id != null, 'All beat points should be created with a unique ID assigned')
+            const offTimeStamp = event.timestamp // Update noteoff time for future usage (e.g. offline refinement)
+            const duration = calBeatPointDistance(active.beatPoint, bpoint)
+            this.activeNotes.delete(event.pitch);
+            return [id, {
+                duration: duration,
+                offTimeStamp: offTimeStamp
+            }]
         }
     }
 

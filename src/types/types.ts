@@ -73,9 +73,10 @@ export interface BeatPoint { // For offline refinement
   tatum: number;     // Sub-division index
   isAnchor: boolean; // True if this is a downbeat by user foot tappping
   midiPtr: RawMidiEvent
-  duration?: number; // note duration for note type (quarter/eighth etc.) In units of tactus
-
+  id: string; // ID that maps to each beatpoint object
+  
   // Auxiliary attr
+  duration?: number; // note duration for note type (quarter/eighth etc.) In units of tactus
   isOnline?: boolean; // Whether this is interpolated from online MBT
   _globalTactus?: number; // Helps onlineMBT know the distance between two BeatPoint for duration update
 }

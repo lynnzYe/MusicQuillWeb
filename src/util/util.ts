@@ -6,6 +6,10 @@ export function getMidiID(event: RawMidiEvent) {
     return `${event.timestamp}-${event.pitch}`;
 }
 
+export function createBpointID(midiEvent: RawMidiEvent) {
+    return getMidiID(midiEvent)
+}
+
 export const METER_TO_TACTUS: Record<number, Record<number, number>> = {
     // Lookup table for Tactus counts based on time signature (our **definition** of tactus for different meters)
     2: { 1: 1, 2: 4, 3: 3, 4: 4 },
