@@ -7,7 +7,7 @@ self.onmessage = async (e) => {
     switch (e.data.type) {
         case 'init':
             const status = await engine.init();
-            console.debug("offline init done")
+            // console.debug("offline init done")
             postMessage({ type: 'initDone', status });
             break;
 

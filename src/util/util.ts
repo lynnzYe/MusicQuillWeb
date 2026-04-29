@@ -42,3 +42,50 @@ export function calBeatPointDistance(bp1: BeatPoint, bp2: BeatPoint) {
 
     return Math.abs(bp2._globalTactus - bp1._globalTactus + tatumDiff)
 }
+
+
+export class Tqdm {
+    private startTime: number;
+    private lastTime: number;
+    private lastIter: number;
+
+    constructor() {
+        this.startTime = performance.now();
+        this.lastTime = this.startTime;
+        this.lastIter = 0;
+    }
+
+    reset() {
+        this.startTime = performance.now();
+        this.lastTime = this.startTime;
+        this.lastIter = 0;
+    }
+
+    update(current: number, total: number) {
+        const now = performance.now();
+
+        const elapsed = (now - this.startTime) / 1000;
+        const deltaTime = (now - this.lastTime) / 1000;
+        const deltaIter = current - this.lastIter;
+
+        const progress = (current / total) * 100;
+
+        const itPerSecInst = deltaIter / (deltaTime + 1e-8);
+        const itPerSecAvg = current / (elapsed + 1e-8);
+
+        const timePerStep = deltaTime / (deltaIter + 1e-8); // seconds
+        const msPerStep = timePerStep * 1000;
+
+        const remaining = (total - current) / (itPerSecAvg + 1e-8);
+
+        this.lastTime = now;
+        this.lastIter = current;
+
+        return `|${"#".repeat(Math.floor(progress / 5))}${"-".repeat(20 - Math.floor(progress / 5))}| ` +
+            `${progress.toFixed(0)}% [${current}/${total}, ` +
+            `${itPerSecInst.toFixed(1)} it/s, ` +
+            `${msPerStep.toFixed(2)} ms/step, ` +
+            `elapsed: ${elapsed.toFixed(3)}s, ` +
+            `eta: ${remaining.toFixed(1)}s]`;
+    }
+}

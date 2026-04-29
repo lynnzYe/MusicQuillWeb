@@ -1,5 +1,6 @@
 import * as ort from 'onnxruntime-web';
 import MultBPTokenizer, { DT_TOKEN_CONFIG } from './MidiTokenizer'
+import { Tqdm } from '../util/util'
 
 
 const origin = typeof self !== 'undefined' ? self.location.origin : 'http://localhost:3000';
@@ -16,26 +17,20 @@ function assert(condition: boolean, message: string): asserts condition {
     }
 }
 
-function tqdm(current: number, total: number, startTime: number) {
-    const elapsed = (Date.now() - startTime) / 1000;
-    const progress = (current / total) * 100;
-    const itPerSec = (current / (elapsed + 1e-8)).toFixed(2);
-    const remaining = ((total - current) / (current / elapsed)).toFixed(1);
-
-    return `|${"#".repeat(Math.floor(progress / 5))}${"-".repeat(20 - Math.floor(progress / 5))}| ` +
-        `${progress.toFixed(0)}% [${current}/${total}, ${itPerSec}it/s, elapsed: ${elapsed}, etc: ${remaining}s]`;
-}
-
 export default class OfflineMBT {
     public tokenizer: MultBPTokenizer = new MultBPTokenizer(DT_TOKEN_CONFIG)
 
     private encoderSession: ort.InferenceSession | null = null;
-    private decoderSession: ort.InferenceSession | null = null;
+    // We use two decoder session to handle first pass no KV cache later cached - ONNX does not like conditional, plus disk/memory cost negligible
+    private decoderInitSession: ort.InferenceSession | null = null;
+    private decoderIterSession: ort.InferenceSession | null = null;
+
     private static initPromise: Promise<void> | null = null;
 
-    constructor(private modelPaths: { encoder: string, decoder: string } = {
+    constructor(private modelPaths: { encoder: string, decoderInit: string, decoderIter: string } = {
         encoder: `${CKPT_DIR}/encoder.onnx`,
-        decoder: `${CKPT_DIR}/decoder.onnx`
+        decoderInit: `${CKPT_DIR}/decoder_init.onnx`,
+        decoderIter: `${CKPT_DIR}/decoder_iter.onnx`
     }) { }
 
     async init() {
@@ -50,11 +45,15 @@ export default class OfflineMBT {
                 graphOptimizationLevel: "extended",
             });
 
-            this.decoderSession = await ort.InferenceSession.create(this.modelPaths.decoder, {
+            this.decoderInitSession = await ort.InferenceSession.create(this.modelPaths.decoderInit, {
                 executionProviders: ['wasm'],
                 graphOptimizationLevel: "extended",
             });
 
+            this.decoderIterSession = await ort.InferenceSession.create(this.modelPaths.decoderIter, {
+                executionProviders: ['wasm'],
+                graphOptimizationLevel: "extended",
+            });
             await this.testModel();
             // await this.testHintedGeneration();
             // await this.testSample();
@@ -63,83 +62,105 @@ export default class OfflineMBT {
         return OfflineMBT.initPromise;
     }
 
-    /**
-     * Predict beat tokens given tokenized MIDI notes
-     * - 2 beat tokens per midi note, (pitch, time) => (tactus, tatum)
-     * @param midiTokens sequence of tokenized MIDI notes
-     * @param maxLen max number of notes to predict (this is n_notes)
-     * @param prevBeatTokens If you want to hint the model with its past predictions!
-     * @returns 
-     */
+
     async predict(midiTokens: number[], maxNote: number = -1, prevBeatTokens: number[] | null = null) {
-        if (!this.encoderSession || !this.decoderSession) throw new Error("Model not initialized");
+        if (!this.encoderSession || !this.decoderInitSession || !this.decoderIterSession) throw new Error("Model not initialized");
         const prevBeatTokenLen = prevBeatTokens == null ? 0 : prevBeatTokens.length
+
+        const nLayers = 3;
+        const nHeads = 4;
+        const batchSize = 1;
 
         // 0. Sanity Checks
         assert(prevBeatTokenLen <= midiTokens.length, "prev beat tokens cannot exceed input midi token num!")
         assert(prevBeatTokenLen % 2 == 0, `${prevBeatTokenLen}: if prev token provided, it must be pairs of beat tokens`)
-
         let maxNewLen = maxNote * 2
         if (maxNote < 0) {
             maxNewLen = Math.floor((midiTokens.length - prevBeatTokenLen) / 2) * 2 // Assuming 2 tokens per note, 2 beat token per note
         }
         assert(prevBeatTokenLen + maxNewLen <= midiTokens.length, "can only generate up to provided midi token length")
 
-        const batchSize = 1;
         const seqLenEnc = midiTokens.length;
 
-        // 1. Prepare Encoder Inputs
+        // 1. Run Encoder (Once)
         const encInput = new ort.Tensor('int64', BigInt64Array.from(midiTokens.map(BigInt)), [batchSize, seqLenEnc]);
-
-        // enc_mask: [1, 1, 1, seqLenEnc] - All true (1) for no padding
         const encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
+        const { enc_hidden, enc_sin, enc_cos } = await this.encoderSession.run({ enc_input: encInput, enc_mask: encMask });
 
-        // 2. Run Encoder (Once)
-        const encFeats = await this.encoderSession.run({
-            enc_input: encInput,
-            enc_mask: encMask
-        });
-
-        // Store encoder outputs to reuse in every decoder step
-        const { enc_hidden, enc_sin, enc_cos } = encFeats;
-
-        // 3. Autoregressive Decoding Loop
+        // 2. Run Initial Decoder Once
         let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
-        const promptLen = generated.length;
+        const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
+        const initDecInputs: Record<string, ort.Tensor> = {
+            dec_input: new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]),
+            enc_hidden, enc_sin, enc_cos,
+            enc_mask: encMask,
+            position_offset: initPosOffset,
+        };
 
-        const startTime = Date.now();
-        const total = maxNewLen;
-        console.group(`Offline MBT Inference Progress: ${total} steps`); // Starts a group
-        for (let i = 0; i < maxNewLen; i++) {
-            if ((i + 1) % Math.max(Math.round(total / 4), 8) === 0 || i === total - 1) { // Log every 5 steps to avoid lag
-                console.info(tqdm(i + 1, total, startTime));
-            }
+        const initResult = await this.decoderInitSession.run(initDecInputs)
+        let nextToken = this.greedySelect(initResult.logits); // Assuming greedySelect handles [1, seq, vocab] or [1, 1, vocab]
+        // Initialize KV Caches from the prefill pass
+        let currentKVCaches: Record<string, ort.Tensor> = {};
+        for (let l = 0; l < nLayers; l++) {
+            currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
+            currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
+            currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
+            currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
+        }
 
-            const decInput = new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]);
-            // decMask is for placeholder only. ONNX complains about mask=None. Decoder has torch.SDPA handle is_causal for masking
-            const decMask = new ort.Tensor('bool', new Uint8Array(generated.length ** 2).fill(1), [batchSize, 1, generated.length, generated.length]);
+        // Prepare for Iteration
+        const tqdm = new Tqdm()
+        // After prefill, the next token we predict is based on the LAST logit of initResult
+        generated.push(nextToken);
 
-            const decoderFeats = await this.decoderSession.run({
+        // In the iterative loop, we only feed the single newest token predicted
+        let nextTokenInput = [nextToken];
+
+        for (let i = 1; i < maxNewLen; i++) {
+            if ((i + 1) % 5 === 0) console.info(tqdm.update(i, maxNewLen));
+
+            const seqLen = 1; // Always 1 for iterative decoding
+            const totalSeqLen = generated.length; // Total history including the token we are about to process
+
+            const decInput = new ort.Tensor('int64', BigInt64Array.from(nextTokenInput.map(BigInt)), [batchSize, seqLen]);
+
+            // dec_mask: the new token can see all previous tokens (totalSeqLen)
+            const decMask = new ort.Tensor('bool', new Uint8Array(totalSeqLen).fill(1), [batchSize, 1, 1, totalSeqLen]);
+
+            // IMPORTANT: The position offset for RoPE must be the index of the current token
+            // If 'generated' length is 5, and we are processing the 5th token, its index is 4.
+            const iterPosOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(totalSeqLen - 1)]), [batchSize, 1]);
+
+            const inputs: Record<string, ort.Tensor> = {
                 dec_input: decInput,
-                enc_hidden: enc_hidden,
-                enc_sin: enc_sin,
-                enc_cos: enc_cos,
-                dec_mask: decMask, // Matches your export signature
-                enc_mask: encMask
-            });
+                enc_hidden, enc_sin, enc_cos,
+                dec_mask: decMask,
+                enc_mask: encMask,
+                position_offset: iterPosOffset,
+                ...currentKVCaches
+            };
 
-            // 4. Sample the last logit
-            const logits = decoderFeats.logits; // [1, 1, vocab_size]
-            const nextToken = this.greedySelect(logits);
+            const result = await this.decoderIterSession.run(inputs);
 
+            // Update Token
+            nextToken = this.greedySelect(result.logits);
             generated.push(nextToken);
+            nextTokenInput = [nextToken];
+
+            // Update KV Caches for next iteration
+            for (let l = 0; l < nLayers; l++) {
+                currentKVCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
+                currentKVCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
+                currentKVCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
+                currentKVCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+            }
 
             if (nextToken === this.EOS_TOKEN_ID) break;
         }
-        console.groupEnd(); // Closes the group
 
         return generated;
     }
+
 
     private greedySelect(logits: ort.Tensor): number {
         const data = logits.data as Float32Array;
@@ -168,76 +189,148 @@ export default class OfflineMBT {
     }
 
     private async testModel() {
-        const t = await fetch(`${CKPT_DIR}/test_offline.json`).then((r) => r.json());
-        // const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
-        console.debug('Starting Offline MBT Test...', t);
+        const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
+        console.debug('Starting Decoder Test (KV-Cached)...');
 
-        let totalError = 0;
+        const encTokens = t['input_enc'][0];
+        const decTokens = t['input_dec'][0];
+        const expectedLogits = t['logits'][0]; // Shape: [Seq, 1, Vocab]
 
-        const encTokens = t['input_enc'][0]
-        const decTokens = t['input_dec'][0]
-        // let decTokens = t['input_dec'][0] // For debug - it currently produce 0 MSE.
-        // decTokens[5] += 1 
-
-        const expectedLogits = t['logits'][0]
-
-        const batchSize = 1
-        const seqLenEnc = encTokens.length
+        const batchSize = 1;
+        const seqLenEnc = encTokens.length;
+        const nDecLayers = 3;
 
         // 1. Encoder pass
         const encInput = new ort.Tensor('int64', BigInt64Array.from(encTokens.map(BigInt)), [batchSize, seqLenEnc]);
         const encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
+
         const encFeats = await this.encoderSession!.run({
             enc_input: encInput,
             enc_mask: encMask
-        });
+        }) as Record<string, ort.Tensor>;
 
         const { enc_hidden, enc_sin, enc_cos } = encFeats;
-        const startTime = Date.now();
-        const total = decTokens.length - 1;
-        console.group(`Inference Progress: ${total} steps`); // Starts a group
-        // 2. Decoding: logits sampling through teacher forcing 
-        for (let i = 0; i < decTokens.length - 1; i++) {
-            if ((i + 1) % Math.max(Math.round(total / 4), 8) === 0 || i === total - 1) { // Log every 5 steps to avoid lag
-                console.info(tqdm(i + 1, total, startTime));
-            }
-            const currentInput = decTokens.slice(0, i + 1);
-            const decInput = new ort.Tensor('int64', BigInt64Array.from(currentInput.map(BigInt)), [batchSize, currentInput.length]);
-            // decMask is not used (ignored, replaced with is_causal. But ONNX does not accept None input)
-            const decMask = new ort.Tensor('bool', new Uint8Array(currentInput.length ** 2).fill(1), [batchSize, 1, currentInput.length, currentInput.length]);
+        // console.debug('Encoder result received');
 
-            const decoderFeats = await this.decoderSession!.run({
+        let currentKVCaches: Record<string, ort.Tensor> = {};
+        let totalMSE = 0;
+
+        // --- STEP 0: INITIAL DECODER PASS (Prefill) ---
+        // In Python check_onnx_gen: current_dec_input = dec_tokens[:, 0:1]
+        const initDecInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[0])]), [batchSize, 1]);
+        const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
+
+        const initResult = await this.decoderInitSession!.run({
+            dec_input: initDecInput,
+            enc_hidden, enc_sin, enc_cos,
+            enc_mask: encMask,
+            position_offset: initPosOffset
+        }) as Record<string, ort.Tensor>;
+        // console.debug('Initial decoder pass');
+
+        // Update caches from Init
+        for (let l = 0; l < nDecLayers; l++) {
+            currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
+            currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
+            currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
+            currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
+        }
+
+        // Compare Step 0 Logits
+        totalMSE += this.calculateMSE(initResult.logits.data as Float32Array, expectedLogits[0]);
+        initResult.logits.dispose();
+
+        // --- STEPS 1 to N: ITERATIVE DECODER PASS ---
+        const startTime = performance.now();
+        const totalSteps = expectedLogits.length;
+        const iterInputNames = this.decoderIterSession!.inputNames; // Get expected input names
+
+        console.group("Iter Dec Inference")
+        const tqdm = new Tqdm()
+        for (let i = 1; i < totalSteps; i++) {
+            if ((i + 1) % 16 === 0) console.debug(tqdm.update(i, totalSteps));
+
+            const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[i])]), [batchSize, 1]);
+            const posOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(i)]), [batchSize, 1]);
+            const decMask = new ort.Tensor('bool', new Uint8Array(i + 1).fill(1), [batchSize, 1, 1, i + 1]);
+
+            // 1. Build base inputs
+            const iterInputs: Record<string, ort.Tensor> = {
                 dec_input: decInput,
-                enc_hidden: enc_hidden,
-                enc_sin: enc_sin,
-                enc_cos: enc_cos,
-                dec_mask: decMask, // Matches your export signature
-                enc_mask: encMask
-            });
+                enc_hidden, enc_sin, enc_cos,
+                dec_mask: decMask,
+                enc_mask: encMask,
+                position_offset: posOffset,
+            };
 
-            // Sample last token's logits
-            const actualLogits = decoderFeats.logits.data as Float32Array
-            const targetLogits = expectedLogits[i];
+            // 2. Map KV caches to required names (Handling the _orig suffix just like Python)
+            for (let l = 0; l < nDecLayers; l++) {
+                const cacheTypes = ['sk', 'sv', 'ck', 'cv'];
+                for (const cacheType of cacheTypes) {
+                    const pastKey = `past_${cacheType}_${l}`;
+                    const newKey = `new_${cacheType}_${l}`;
+                    const cacheTensor = currentKVCaches[pastKey];
 
-            // Calculate MSE
-            let stepError = 0;
-            for (let j = 0; j < actualLogits.length; j++) {
-                stepError += Math.pow(actualLogits[j] - targetLogits[j], 2);
+                    if (iterInputNames.includes(pastKey)) {
+                        iterInputs[pastKey] = cacheTensor;
+                    } else if (iterInputNames.includes(`${newKey}_orig`)) {
+                        iterInputs[`${newKey}_orig`] = cacheTensor;
+                    } else if (iterInputNames.includes(newKey)) {
+                        iterInputs[newKey] = cacheTensor;
+                    }
+                }
             }
-            totalError += (stepError / actualLogits.length);
-            // console.debug(`Step ${i}: Logit MSE = ${(stepError / actualLogits.length).toFixed(6)}`);
-        }
-        console.groupEnd(); // Closes the group
-        const avgError = totalError / (decTokens.length - 1);
 
-        if (avgError > 0.01) {
-            throw new Error(`Model accuracy test failed. High MSE: ${avgError}`);
+            // 3. Run inference
+            const result = await this.decoderIterSession!.run(iterInputs) as Record<string, ort.Tensor>;
+
+            // 4. Parity Check
+            const stepMSE = this.calculateMSE(result.logits.data as Float32Array, expectedLogits[i]);
+            totalMSE += stepMSE
+
+            // 5. Update KV Caches
+            const oldCaches = currentKVCaches;
+            const newCaches: Record<string, ort.Tensor> = {};
+
+            for (let l = 0; l < nDecLayers; l++) {
+                newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
+                newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
+                newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
+                newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+            }
+
+            // 6. Dispose ALL unused tensors to prevent WASM OOM hangs
+            Object.values(oldCaches).forEach(t => t.dispose());
+            decInput.dispose();
+            posOffset.dispose();
+            decMask.dispose();
+
+            // CRITICAL: Dispose logits! It is recreated every step and not carried forward.
+            result.logits.dispose();
+
+            currentKVCaches = newCaches;
         }
-        console.info(`OfflineMBT passed decoder test. Average Logit MSE: ${avgError.toFixed(6)}`);
+        console.groupEnd()
+        if (totalMSE > 0.015) {
+            throw Error(`OfflineMBT test failed with total MSE ${totalMSE.toFixed(4)}`)
+        }
+        const finalAvgMSE = totalMSE / totalSteps;
+        console.info(`✅ Decoder Test Passed. Total MSE: ${totalMSE.toFixed(5)}, Average MSE: ${finalAvgMSE.toFixed(5)}`);
+    }
+
+    /**
+     * Helper to calculate Mean Squared Error between two logit arrays
+     */
+    private calculateMSE(actual: Float32Array, expected: number[]): number {
+        let mse = 0;
+        for (let j = 0; j < actual.length; j++) {
+            mse += Math.pow(actual[j] - expected[j], 2);
+        }
+        return mse / actual.length;
     }
 
     private async testHintedGeneration() {
-        // const t = await fetch(`${CKPT_DIR}/test_offline.json`).then((r) => r.json());
+        // const t = await fetch(`${CKPT_DIR}/test_offline_short.json`).then((r) => r.json());
         const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
         console.debug('Starting Offline MBT Test...', t);
 
@@ -327,9 +420,13 @@ export default class OfflineMBT {
             await this.encoderSession.release();
             this.encoderSession = null;
 
-            if (this.decoderSession) {
-                await this.decoderSession.release();
-                this.decoderSession = null;
+            if (this.decoderInitSession) {
+                await this.decoderInitSession.release();
+                this.decoderInitSession = null;
+            }
+            if (this.decoderIterSession) {
+                await this.decoderIterSession.release();
+                this.decoderIterSession = null;
             }
         }
     }
