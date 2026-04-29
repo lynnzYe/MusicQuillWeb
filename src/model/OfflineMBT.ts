@@ -54,9 +54,9 @@ export default class OfflineMBT {
                 executionProviders: ['wasm'],
                 graphOptimizationLevel: "extended",
             });
-            await this.testModel();
+            // await this.testModel();
             // await this.testHintedGeneration();
-            // await this.testSample();
+            await this.testSample();
         })();
 
         return OfflineMBT.initPromise;
@@ -64,42 +64,41 @@ export default class OfflineMBT {
 
 
     async predict(midiTokens: number[], maxNote: number = -1, prevBeatTokens: number[] | null = null) {
-        if (!this.encoderSession || !this.decoderInitSession || !this.decoderIterSession) throw new Error("Model not initialized");
-        const prevBeatTokenLen = prevBeatTokens == null ? 0 : prevBeatTokens.length
+        if (!this.encoderSession || !this.decoderInitSession || !this.decoderIterSession) {
+            throw new Error("Model not initialized");
+        }
 
         const nLayers = 3;
-        const nHeads = 4;
         const batchSize = 1;
+        const iterInputNames = this.decoderIterSession.inputNames;
 
-        // 0. Sanity Checks
-        assert(prevBeatTokenLen <= midiTokens.length, "prev beat tokens cannot exceed input midi token num!")
-        assert(prevBeatTokenLen % 2 == 0, `${prevBeatTokenLen}: if prev token provided, it must be pairs of beat tokens`)
-        let maxNewLen = maxNote * 2
-        if (maxNote < 0) {
-            maxNewLen = Math.floor((midiTokens.length - prevBeatTokenLen) / 2) * 2 // Assuming 2 tokens per note, 2 beat token per note
-        }
-        assert(prevBeatTokenLen + maxNewLen <= midiTokens.length, "can only generate up to provided midi token length")
+        // 0. Setup and Constraints
+        const prevBeatTokenLen = prevBeatTokens?.length ?? 0;
+        let maxNewLen = maxNote < 0
+            ? Math.floor((midiTokens.length - prevBeatTokenLen) / 2) * 2
+            : maxNote * 2;
 
         const seqLenEnc = midiTokens.length;
 
-        // 1. Run Encoder (Once)
+        // 1. Run Encoder
         const encInput = new ort.Tensor('int64', BigInt64Array.from(midiTokens.map(BigInt)), [batchSize, seqLenEnc]);
         const encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
-        const { enc_hidden, enc_sin, enc_cos } = await this.encoderSession.run({ enc_input: encInput, enc_mask: encMask });
+        const encFeats = await this.encoderSession.run({ enc_input: encInput, enc_mask: encMask });
+        const { enc_hidden, enc_sin, enc_cos } = encFeats;
 
-        // 2. Run Initial Decoder Once
+        // 2. Initial Decoder Pass (Prefill)
         let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
         const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
-        const initDecInputs: Record<string, ort.Tensor> = {
+
+        const initResult = await this.decoderInitSession.run({
             dec_input: new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]),
             enc_hidden, enc_sin, enc_cos,
             enc_mask: encMask,
             position_offset: initPosOffset,
-        };
+        });
 
-        const initResult = await this.decoderInitSession.run(initDecInputs)
-        let nextToken = this.greedySelect(initResult.logits); // Assuming greedySelect handles [1, seq, vocab] or [1, 1, vocab]
-        // Initialize KV Caches from the prefill pass
+        // Extract first prediction and init KV Caches
+        let nextToken = this.greedySelect(initResult.logits);
         let currentKVCaches: Record<string, ort.Tensor> = {};
         for (let l = 0; l < nLayers; l++) {
             currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
@@ -108,55 +107,74 @@ export default class OfflineMBT {
             currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
         }
 
-        // Prepare for Iteration
-        const tqdm = new Tqdm()
-        // After prefill, the next token we predict is based on the LAST logit of initResult
-        generated.push(nextToken);
+        // Cleanup Init
+        initResult.logits.dispose();
+        initPosOffset.dispose();
 
-        // In the iterative loop, we only feed the single newest token predicted
-        let nextTokenInput = [nextToken];
+        // 3. Iterative Decoding
+        console.group("Dec Predict")
+        const tqdm = new Tqdm();
+        for (let i = 0; i < maxNewLen; i++) {
+            if ((i + 1) % 5 === 0) console.debug(tqdm.update(i, maxNewLen));
 
-        for (let i = 1; i < maxNewLen; i++) {
-            if ((i + 1) % 5 === 0) console.info(tqdm.update(i, maxNewLen));
+            generated.push(nextToken);
+            if (nextToken === this.EOS_TOKEN_ID) break;
 
-            const seqLen = 1; // Always 1 for iterative decoding
-            const totalSeqLen = generated.length; // Total history including the token we are about to process
+            const currentSeqLen = generated.length; // Index for the token we just added
+            const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(nextToken)]), [batchSize, 1]);
+            const decMask = new ort.Tensor('bool', new Uint8Array(currentSeqLen).fill(1), [batchSize, 1, 1, currentSeqLen]);
+            const iterPosOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(currentSeqLen - 1)]), [batchSize, 1]);
 
-            const decInput = new ort.Tensor('int64', BigInt64Array.from(nextTokenInput.map(BigInt)), [batchSize, seqLen]);
-
-            // dec_mask: the new token can see all previous tokens (totalSeqLen)
-            const decMask = new ort.Tensor('bool', new Uint8Array(totalSeqLen).fill(1), [batchSize, 1, 1, totalSeqLen]);
-
-            // IMPORTANT: The position offset for RoPE must be the index of the current token
-            // If 'generated' length is 5, and we are processing the 5th token, its index is 4.
-            const iterPosOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(totalSeqLen - 1)]), [batchSize, 1]);
-
+            // Build Inputs with flexible KV naming
             const inputs: Record<string, ort.Tensor> = {
                 dec_input: decInput,
                 enc_hidden, enc_sin, enc_cos,
                 dec_mask: decMask,
                 enc_mask: encMask,
                 position_offset: iterPosOffset,
-                ...currentKVCaches
             };
+
+            for (let l = 0; l < nLayers; l++) {
+                ['sk', 'sv', 'ck', 'cv'].forEach(type => {
+                    const pastKey = `past_${type}_${l}`;
+                    const newKey = `new_${type}_${l}`;
+                    const cache = currentKVCaches[pastKey];
+
+                    if (iterInputNames.includes(pastKey)) inputs[pastKey] = cache;
+                    else if (iterInputNames.includes(`${newKey}_orig`)) inputs[`${newKey}_orig`] = cache;
+                    else if (iterInputNames.includes(newKey)) inputs[newKey] = cache;
+                });
+            }
 
             const result = await this.decoderIterSession.run(inputs);
 
-            // Update Token
+            // Update for next loop
+            const oldCaches = currentKVCaches;
             nextToken = this.greedySelect(result.logits);
-            generated.push(nextToken);
-            nextTokenInput = [nextToken];
 
-            // Update KV Caches for next iteration
+            const newCaches: Record<string, ort.Tensor> = {};
             for (let l = 0; l < nLayers; l++) {
-                currentKVCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
-                currentKVCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
-                currentKVCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
-                currentKVCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+                newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
+                newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
+                newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
+                newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
             }
 
-            if (nextToken === this.EOS_TOKEN_ID) break;
+            // Disposal Logic
+            Object.values(oldCaches).forEach(t => t.dispose());
+            result.logits.dispose();
+            decInput.dispose();
+            decMask.dispose();
+            iterPosOffset.dispose();
+
+            currentKVCaches = newCaches;
         }
+        console.groupEnd()
+
+        // Final Cleanup
+        encInput.dispose();
+        encMask.dispose();
+        Object.values(currentKVCaches).forEach(t => t.dispose());
 
         return generated;
     }
@@ -334,15 +352,8 @@ export default class OfflineMBT {
         const t = await fetch(`${CKPT_DIR}/test_offline_long.json`).then((r) => r.json());
         console.debug('Starting Offline MBT Test...', t);
 
-        let totalError = 0;
-
         const encTokens = t['input_enc'][0]
         const decTokens = t['input_dec'][0]
-
-        const expectedLogits = t['logits'][0]
-
-        const batchSize = 1
-        const seqLenEnc = encTokens.length
 
         const contextLen = 16 // N tokens, not n notes
         const maxNotes = (encTokens.length - contextLen) / 2
@@ -361,20 +372,21 @@ export default class OfflineMBT {
             }
         }
         const accuracy = (matches / targetBeatTokens.length) * 100;
-        console.debug("pred beat tokens:", predBeatTokens)
-
-        console.debug(`OfflineMBT testHintedGeneration accuracy: ${accuracy.toFixed(2)}%`);
+        // console.debug("pred beat tokens:", predBeatTokens)
         if (accuracy < 98) {
             throw Error(`OfflineMBT testHintedGeneration failed with accuracy ${accuracy.toFixed(2)}`)
         }
-        console.info("OfflineMBT Passed hinted generation test")
+        console.info(`OfflineMBT Passed hinted generation test. Accuracy: ${accuracy.toFixed(2)}%`)
     }
 
     private async testSample() {
+        // Refer to `gen_test_beat_tokens` in python inference.py
         const startTime = performance.now()
         const generated = await this.predict(smplTokens)
         const beatPhase = this.tokenizer.decodeBeat(generated)
         console.debug("Offline MBT: time to quantize 64 notes:", ((performance.now() - startTime) / 1000).toFixed(3))
+        // console.debug('generated', generated)
+        // console.debug('target', smplDec)
 
         let correctTokens = 0;
         const tokenLen = Math.min(generated.length, smplDec.length);
@@ -432,16 +444,18 @@ export default class OfflineMBT {
     }
 }
 
-const smplTokens = [80, 88, 68, 88, 56, 90, 44, 89, 78, 99, 76, 99, 75, 100, 73, 100, 37, 89, 85, 88, 49, 88, 75, 103, 72, 103, 73, 102, 69, 95, 66, 89, 75, 88, 76, 102, 73, 102, 75, 98, 68, 98, 64, 88, 76, 89, 78, 100, 75, 101, 76, 104, 63, 98, 66, 88, 78, 89, 80, 101, 76, 100, 78, 99, 64, 99, 80, 89, 61, 88, 81, 99, 80, 102, 85, 103, 66, 96, 61, 89, 57, 88, 78, 89, 80, 99, 78, 103, 85, 101, 76, 98, 64, 90, 56, 88, 61, 88, 78, 98, 76, 98, 85, 100, 75, 98, 61, 91, 63, 88, 54, 88, 76, 100, 75, 97, 49, 98, 85, 91, 56, 92, 73, 92, 64, 91, 80, 98]
-const smplDec = [374, 345, 349, 345, 349, 345, 349, 345, 349, 345, 355, 345, 361, 345,
-    367, 346, 349, 346, 349, 346, 349, 346, 349, 346, 355, 346, 361, 346,
-    367, 347, 349, 347, 349, 347, 349, 347, 355, 347, 361, 347, 367, 344,
-    349, 344, 349, 344, 349, 344, 355, 344, 361, 344, 367, 345, 349, 345,
-    349, 345, 349, 345, 355, 345, 361, 345, 367, 346, 349, 346, 349, 346,
-    349, 346, 355, 346, 361, 346, 367, 347, 349, 347, 349, 347, 349, 347,
-    349, 347, 355, 347, 361, 347, 367, 344, 349, 344, 349, 344, 349, 344,
+const smplTokens = [59, 88, 47, 88, 35, 90, 23, 89, 57, 99, 55, 99, 54, 100, 52, 100, 16, 89, 64, 88, 28, 88, 54, 103, 51, 103, 52, 102, 48, 95, 45, 89, 54, 88, 55, 102, 52, 102, 54, 98, 47, 98, 43, 88, 55, 89, 57, 100, 54, 101, 55, 104, 42, 98, 45, 88, 57, 89, 59, 101, 55, 100, 57, 99, 43, 99, 59, 89, 40, 88, 60, 99, 59, 102, 64, 103, 45, 96, 40, 89, 36, 88, 57, 89, 59, 99, 57, 103, 64, 101, 55, 98, 43, 90, 35, 88, 40, 88, 57, 98, 55, 98, 64, 100, 54, 98, 40, 91, 42, 88, 33, 88, 55, 100, 54, 97, 28, 98, 64, 91, 35, 92, 52, 92, 43, 91, 59, 98]
+const smplDec = [374, 347, 349, 347, 349, 347, 349, 347, 349, 347, 355, 347, 361, 347,
+    367, 344, 349, 344, 349, 344, 349, 344, 349, 344, 355, 344, 361, 344,
+    367, 345, 349, 345, 349, 345, 349, 345, 355, 345, 361, 345, 367, 346,
+    349, 346, 349, 346, 349, 346, 355, 346, 361, 346, 367, 347, 349, 347,
+    349, 347, 349, 347, 355, 347, 361, 347, 367, 344, 349, 344, 349, 344,
     349, 344, 355, 344, 361, 344, 367, 345, 349, 345, 349, 345, 349, 345,
-    349, 345, 355, 345, 361, 346, 349, 345, 367, 346, 349, 346, 349, 346,
-    349, 346, 355]
-const smplBeats = [[1, 0], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [2, 0], [1, 18], [2, 0], [2, 0], [2, 0], [2, 6]]
+    349, 345, 355, 345, 361, 345, 367, 346, 349, 346, 349, 346, 349, 346,
+    349, 346, 355, 346, 361, 346, 367, 347, 349, 347, 349, 347, 349, 347,
+    349, 347, 355, 347, 361, 344, 349, 347, 367, 344, 349, 344, 349, 344,
+    349, 344, 355]
+const smplBeats = [[3, 0], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [0, 0], [3, 18], [0, 0], [0, 0], [0, 0], [0, 6]]
+
+
 
