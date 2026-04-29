@@ -1,11 +1,12 @@
 import { estimateGlobalKeySignature } from '../model/KeyFinder';
 import { RawMidiEvent, BeatPoint, ScoreState, ModelStatus } from '../types/types';
+import { assert, getMidiID } from '../util/util';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore';
 import { DurUpdateDict } from './OnlineInterpolator';
 
 const REFINE_DBT_BUFFER_COUNT = 4;
-const REFINE_BUFFER_NOTE_COUNT = 30;
-const LOOKAHEAD_NOTE_COUNT = 10;
+const REFINE_BUFFER_NOTE_COUNT = 64;
+const LOOKAHEAD_NOTE_COUNT = 16;
 const OFFLINE_CTX_MAX_LEN = 64;
 
 export class TranscriptionManager {
@@ -14,6 +15,7 @@ export class TranscriptionManager {
 
     // Global State (Source of Truth)
     private rawOnsetEvents: RawMidiEvent[] = []; // Ever-increasing list of onset events, cleared upon reset
+    private rawOnsetMap: Map<string, RawMidiEvent> = new Map<string, RawMidiEvent>()
     private beatPoints: BeatPoint[] = []; // Needs to be updated as duration gets updated from FastWorker
     private beatPointMap: Map<string, BeatPoint> = new Map<string, BeatPoint>(); // Needs to be updated as duration gets updated from FastWorker
 
@@ -21,7 +23,7 @@ export class TranscriptionManager {
     private offlinePtr = 0;
     private pendingNoteCount = 0;
     private pendingDownbeatCount = 0;
-    private enableOffline = false;
+    private enableOffline = true; // If change this, need to also update TranscriptionEngines Init's default loading option
 
     // React Callback
     public onScoreUpdate?: (scoreState: ScoreState) => void;
@@ -63,6 +65,7 @@ export class TranscriptionManager {
         if (event.type === 'on') {
             // Quantize beat position for each note on event
             this.rawOnsetEvents.push(event);
+            this.rawOnsetMap.set(getMidiID(event), event)
             this.pendingNoteCount++;
         }
         if (event.type === 'off') {
@@ -86,6 +89,21 @@ export class TranscriptionManager {
         // 1. Process New Points
         if (data.newBeatPoints && data.newBeatPoints.length > 0) {
             data.newBeatPoints.forEach((bp: BeatPoint) => {
+                if (bp.midiPtr) {
+                    const originalMidi = this.rawOnsetMap.get(getMidiID(bp.midiPtr));
+                    if (originalMidi) {
+                        assert(originalMidi.type == bp.midiPtr.type)
+                        assert(originalMidi.pitch == bp.midiPtr.pitch)
+                        assert(originalMidi.velocity == bp.midiPtr.velocity)
+
+                        // Update the original MIDI with any new analysis from the worker
+                        originalMidi.beatType = bp.midiPtr.beatType;
+                        originalMidi.isDbtGuide = bp.midiPtr.isDbtGuide;
+                        originalMidi.handType = bp.midiPtr.handType;
+                        originalMidi.channel = bp.midiPtr.channel;
+                        originalMidi.offTimeStamp = bp.midiPtr.offTimeStamp;
+                    }
+                }
                 this.beatPoints.push(bp);
                 if (bp.id) {
                     this.beatPointMap.set(bp.id, bp);
@@ -106,6 +124,12 @@ export class TranscriptionManager {
                     // 2. Update the nested RawMidiEvent's offTimeStamp
                     if (existingPoint.midiPtr) {
                         existingPoint.midiPtr.offTimeStamp = update.offTimeStamp;
+                        const origMidi = this.rawOnsetMap.get(getMidiID(existingPoint.midiPtr))
+                        if (origMidi) {
+                            origMidi.offTimeStamp = update.offTimeStamp
+                        } else{
+                            console.warn("Dur update: cannot find original midi!")
+                        }
                     }
 
                     hasChanges = true;
@@ -129,7 +153,6 @@ export class TranscriptionManager {
 
     private handleRefineResult(data: any) {
         const { refinedBeatPoints, startIdx, targetNoteCount } = data;
-
         // Splice the refined offline predictions back into the main state
         const spliceIndex = startIdx + Math.min(OFFLINE_CTX_MAX_LEN, this.offlinePtr - startIdx);
         this.beatPoints.splice(spliceIndex, targetNoteCount, ...refinedBeatPoints);
@@ -161,6 +184,7 @@ export class TranscriptionManager {
         if (targetNoteCount === 0) return;
 
         const pastBeatPoints = this.beatPoints.slice(startIdx, startIdx + nNoteContext);
+        // console.debug("Offline refinement start, slided index:", startIdx, endIdx, 'context:', nNoteContext, 'target count:', targetNoteCount, 'midiseq:', midiSeq, 'past beat points:', pastBeatPoints)
 
         // 3. Dispatch to background thread
         this.heavyWorker.postMessage({
@@ -185,6 +209,7 @@ export class TranscriptionManager {
 
     public reset() {
         this.rawOnsetEvents = [];
+        this.rawOnsetMap.clear();
         this.beatPointMap.clear();
         this.beatPoints = [];
         this.offlinePtr = 0;

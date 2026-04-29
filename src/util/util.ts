@@ -1,7 +1,7 @@
 import { RawMidiEvent, BeatPoint } from "../types/types";
 
 
-
+// TODO: maybe a more robust way of handling MIDI id. This only work for single keyboard.
 export function getMidiID(event: RawMidiEvent) {
     return `${event.timestamp}-${event.pitch}`;
 }

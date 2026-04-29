@@ -108,7 +108,7 @@ export class RefineEngine {
     async init(): Promise<ModelStatus[]> {
         try {
             await this.bpTracker.init();
-            return [{ name: 'OfflineMBT', passedTest: true, enabled: false }]; // Default to not enabled
+            return [{ name: 'OfflineMBT', passedTest: true, enabled: true }];
         } catch (e) {
             return [{ name: 'OfflineMBT', passedTest: false, enabled: false }];
         }
@@ -120,6 +120,7 @@ export class RefineEngine {
 
         // 2. Tokenize new events
         const tokens = this.bpTracker.tokenizer.tokenizeDt(midiSeq);
+        // console.debug("offline midi tokens:", tokens)
 
         // 3. Predict
         const generated = await this.bpTracker.predict(tokens, targetNoteCount, contextTokens);
@@ -127,9 +128,14 @@ export class RefineEngine {
         // 4. Decode
         const beatPhase = this.bpTracker.tokenizer.decodeBeat(generated);
         const newBeatPhases = beatPhase.slice(contextTokens.length / 2, contextTokens.length / 2 + targetNoteCount);
+        // console.debug("pred beat token", generated, 'beatphase', beatPhase)
+        // console.debug("slice new:", contextTokens.length / 2, contextTokens.length / 2 + targetNoteCount)
+        // console.debug("sliced beat phase", newBeatPhases)
 
         // 5. Map back to BeatPoints
-        const targetMidiSeq = midiSeq.slice(midiSeq.length - targetNoteCount);
+        console.debug("midi seq:", midiSeq)
+        const targetMidiSeq = midiSeq.slice(pastBeatPoints.length, Math.min(pastBeatPoints.length + targetNoteCount, midiSeq.length));
+        console.debug("target midi seq:", targetMidiSeq, midiSeq.length - targetNoteCount)
         return this.beatPhaseToBeatPoints(targetMidiSeq, newBeatPhases);
     }
 

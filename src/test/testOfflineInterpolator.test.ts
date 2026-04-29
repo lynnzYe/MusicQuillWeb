@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { RawMidiEvent, BeatPoint, BpMeasure, BpPos } from '../types/types'
 
-import { computeBpPos, refineMeter, precomputeBeatGrid, groupMeasures, offlineBeatPointsToBPMeasures, sliceOfflineMeasures } from '../services/OfflineInterpolator'
+import { computeBpPos, refineMeter, groupMeasures, offlineBeatPointsToBPMeasures, sliceOfflineMeasures } from '../services/OfflineInterpolator'
 import { sampleBPoints } from './testutils';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from '../services/BeatPointToScore';
 import { oooPoints } from './testOnlineInterpolator.test';

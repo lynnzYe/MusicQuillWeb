@@ -2,6 +2,10 @@
  * @author: Lynn Ye (created 2026/4/1)
  * @abstract Post process offline beat phase tracker outputs
  * 
+ * [UDPATE Apr.29]
+ * working now, however worker invalidates pointers (StructuredClone)
+ * Also need to add offline duration heuristics.
+ * 
  * [UPDATE Apr.3]
  * Very good. It seems that we do not need the offline interpolator any more.
  * Just stream BeatPhastTransformer with some past context.
@@ -57,66 +61,6 @@ function rotateRight(arr: any[], start: number, end: number): void {
     arr[start] = target;
 }
 
-/**
- * Input beat phase can be out of order if naively sort by timestamp (e.g. rolled chords will have next downbeat earlier than prev beat)
- * @param beatPoints 
- * @param window 
- * @returns 
- */
-function sortBeatPoints(beatPoints: BeatPoint[], window: number = SEARCH_WINDOW, maxTactus = 4): BeatPoint[] {
-    return [...beatPoints].sort((a, b) => {
-        const timeDiff = a.timestamp - b.timestamp;
-
-        // If the notes are far apart in time, the physical arrival 
-        // time is the only thing that matters.
-        if (Math.abs(timeDiff) > window) {
-            return timeDiff;
-        }
-
-        // Within the search window, prioritize the logical musical grid
-        if (a.tactus !== b.tactus) {
-            // calculate how many tactus have passed to travel from a to b. 
-            // If it is larger than 2, it does not make sense ->  60000/150 = 400 BPM!
-            // # As a safety guard, we consider jumps >= 3 - usually the case for 4/4 out of order
-            // # E.g. if the meter is 3/4 but we passed in 4/4 -> (2,0) and (0,0) will result in diff = 2, despite only one tactus passed
-            const diff = (b.tactus - a.tactus + maxTactus) % maxTactus;
-            if (diff > 2) {
-                return 1; // if maxTactus is 3, then -1%3 = 2 despite 2 -> 0 means only one tactus passed.
-            } else {
-                // Example: a=3, b=0 -> diff=(0-3 + n) % n. returns 0 or 1 for 4/4, 3/4. acceptable
-                return -1;
-            }
-        }
-        if (a.tatum !== b.tatum) {
-            return a.tatum - b.tatum;
-        }
-
-        // If even the grid is the same, fall back to timestamp
-        return timeDiff;
-    });
-}
-
-/**@deprecated */
-export function createBeatPoints(midiSeq: RawMidiEvent[], beatPhase: number[][]): BeatPoint[] {
-    console.warn("Deprecated function do not use")
-    if (beatPhase.length != midiSeq.length) {
-        console.error("createBeatPoints: midiSeq and beatPhase length mismatch!", midiSeq, beatPhase)
-        return []
-    }
-    midiSeq = midiSeq.sort((a, b) => a.timestamp - b.timestamp); // Make sure it is always sorted
-    const currBpEvents: BeatPoint[] = midiSeq.map((mid, i) => {
-        const [tactus, tatum] = beatPhase[i];
-        return {
-            id: null,
-            timestamp: mid.timestamp,
-            tactus: tactus,
-            tatum: tatum,
-            isAnchor: !!mid.isDbtGuide, // null converted to false
-            midiPtr: mid
-        };
-    });
-    return currBpEvents
-}
 
 export function sortBeatPointsByRotation(
     bps: BeatPoint[],
@@ -177,77 +121,6 @@ export function sortBeatPointsByRotation(
     return bps;
 }
 
-export function sortBeatPointsByMetricalDistance(
-    bps: BeatPoint[],
-    timeWindow = 0.150
-): BeatPoint[] {
-
-    let i = 0
-    const n = bps.length
-
-    while (i < n - 1) {
-        const curr = bps[i]
-
-        // 1. Find all candidates within the time window
-        const candidates: { idx: number, bp: BeatPoint }[] = []
-
-        for (let j = i + 1; j < n; j++) {
-            const dist = bps[j].timestamp - curr.timestamp
-            if (dist < 0) continue
-            if (dist > timeWindow) break
-            candidates.push({ idx: j, bp: bps[j] })
-        }
-
-        if (candidates.length === 0) {
-            i++
-            continue
-        }
-
-        // 2. Score function (same logic as Python)
-        function metricalScore(cp: BeatPoint): [number, number, number, number] {
-
-            const isAfter =
-                (cp.tactus > curr.tactus ||
-                    (cp.tactus === curr.tactus && cp.tatum >= curr.tatum))
-                    ? 0 : 1
-
-            return [isAfter, cp.tactus, cp.tatum, cp.timestamp]
-        }
-
-        // Find best candidate
-        let bestIdx = 0
-        let bestScore = metricalScore(candidates[0].bp)
-
-        for (let k = 1; k < candidates.length; k++) {
-            const score = metricalScore(candidates[k].bp)
-
-            if (compareTuple(score, bestScore) < 0) {
-                bestScore = score
-                bestIdx = k
-            }
-        }
-
-        const actualIdx = candidates[bestIdx].idx
-
-        // 3. Rotate if needed
-        if (actualIdx !== i + 1) {
-            rotateRight(bps, i + 1, actualIdx)
-            continue
-        }
-
-        i++
-    }
-
-    return bps
-}
-
-function compareTuple(a: number[], b: number[]) {
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] < b[i]) return -1
-        if (a[i] > b[i]) return 1
-    }
-    return 0
-}
 
 
 function repairTactusCollapse(sortedBps: BeatPoint[], tactusPerMeasure = 4): BeatPoint[] {
@@ -503,20 +376,6 @@ export function groupMeasures(measures: BpMeasure[]): BpMeasure[][] {
     return segments
 }
 
-/**
- * Provide a preliminary quantization from the prediction result (with meter info, beat phase sorted)
- * @param beatPoints 
- * @returns 
- */
-export function precomputeBeatGrid(beatPoints: BeatPoint[]) {
-    if (beatPoints.length == 0) return []
-    const beatPosList = computeBpPos(beatPoints)
-    // console.debug("precompute measure, beatposlist:", beatPosList)
-    // let measures = refineMeter(sliceIntoMeasures(beatPosList))
-    const measures = sliceOfflineMeasures(beatPosList)
-    return refineMeter(measures)
-}
-
 
 
 
@@ -538,80 +397,153 @@ interface AnchorResult {
     type: 'user' | 'meter' | 'default';
 }
 
-/**
- * Find anchor points for conflict resolution
- * @returns past index for leftAnchor, curr idx for rightAnchor
- */
-export function findNearestAnchors(
-    pastPosToMeter: Map<BpPos, BpMeasure>,
-    currPosToMeter: Map<BpPos, BpMeasure>,
-    pastBpPos: BpPos[],
-    currBpPos: BpPos[],
-    matchPastIdx: number,
-    matchCurrIdx: number
-): AnchorResult[] {
-
-    // 1. Create Map: BpPos -> Meter
-    // This allows us to check for meter changes by looking at the parent measure's properties
-
-    // 2. Find Left Anchor (Search backwards in PAST)
-    let leftAnchor: AnchorResult = { index: 0, pos: pastBpPos[0], type: 'default' };
-
-    for (let i = matchPastIdx; i >= 0; i--) {
-        const p = pastBpPos[i];
-        const currentMeter = pastPosToMeter.get(p).meter;
-        const prevMeter = i > 0 ? pastPosToMeter.get(pastBpPos[i - 1]).meter : null;
-
-        // Condition A: User-defined anchor
-        const hasUserAnchor = p.beatpoints.some(bp => bp.isAnchor);
-
-        // Condition B: Meter change (Start of a new meter segment)
-        const isMeterChange = prevMeter && (
-            currentMeter![0] !== prevMeter[0] ||
-            currentMeter![1] !== prevMeter[1]
-        );
-
-        if (hasUserAnchor || isMeterChange) {
-            leftAnchor = {
-                index: i,
-                pos: p,
-                type: hasUserAnchor ? 'user' : 'meter'
-            };
-            break;
+function bisectRight(arr: number[], target: number): number {
+    let left = 0;
+    let right = arr.length;
+    while (left < right) {
+        const mid = Math.floor((left + right) / 2);
+        if (arr[mid] <= target) {
+            left = mid + 1;
+        } else {
+            right = mid;
         }
     }
+    return left;
+}
 
-    // 3. Find Right Anchor (Search forwards in CURR)
-    let rightAnchor: AnchorResult = {
-        index: currBpPos.length - 1,
-        pos: currBpPos[currBpPos.length - 1],
-        type: 'default'
+function getFloorTactus(targetTs: number, gtMap: [number, number][]): number {
+    if (gtMap.length === 0) return 0;
+    const timestamps = gtMap.map(item => item[0]);
+    const idx = bisectRight(timestamps, targetTs);
+
+    if (idx === 0) return gtMap[0][1];
+    return gtMap[idx - 1][1];
+}
+
+function computeGlobalTactusMap(measures: BpMeasure[]): [number, number][] {
+    const tsToGt: [number, number][] = [];
+    let cumulativeBase = 0.0;
+
+    for (const m of measures) {
+        for (const pos of m.bpPositions) {
+            // Calculate fractional tactus (assuming 24 is max tatum subdivision as in your Python script)
+            const localGt = pos.tactus + (pos.tatum / 24.0);
+            tsToGt.push([pos.timestamp, cumulativeBase + localGt]);
+        }
+        cumulativeBase += m.nTactus;
+    }
+
+    // Sort by timestamp
+    return tsToGt.sort((a, b) => a[0] - b[0]);
+}
+
+export function updateNoteDurationsHeuristic(measures: BpMeasure[], bpPositions: BpPos[]) {
+    const gtMap = computeGlobalTactusMap(measures);
+
+    interface HandStreamItem {
+        timestamp: number;
+        notes: BeatPoint[];
+    }
+
+    // Map 'treble' to right hand and 'bass' to left hand
+    const handStreams: Record<'treble' | 'bass', HandStreamItem[]> = {
+        'treble': [],
+        'bass': []
     };
 
-    for (let i = matchCurrIdx; i < currBpPos.length; i++) {
-        const c = currBpPos[i];
-        const currentMeter = currPosToMeter.get(c).meter;
-        const nextMeter = i < currBpPos.length - 1 ? currPosToMeter.get(currBpPos[i + 1]).meter : null;
+    for (const pos of bpPositions) {
+        const rhNotes = pos.beatpoints.filter(bp => bp.midiPtr.handType === 'treble');
+        const lhNotes = pos.beatpoints.filter(bp => bp.midiPtr.handType === 'bass');
 
-        const hasUserAnchor = c.beatpoints.some(bp => bp.isAnchor);
-
-        // Meter change detection for the Right (Next note starts a new meter)
-        const isMeterChange = nextMeter && (
-            currentMeter![0] !== nextMeter[0] ||
-            currentMeter![1] !== nextMeter[1]
-        );
-
-        if (hasUserAnchor || isMeterChange) {
-            rightAnchor = {
-                index: i,
-                pos: c,
-                type: hasUserAnchor ? 'user' : 'meter'
-            };
-            break;
-        }
+        if (rhNotes.length > 0) handStreams['treble'].push({ timestamp: pos.timestamp, notes: rhNotes });
+        if (lhNotes.length > 0) handStreams['bass'].push({ timestamp: pos.timestamp, notes: lhNotes });
     }
 
-    return [leftAnchor, rightAnchor]
+    const hands: ('treble' | 'bass')[] = ['treble', 'bass'];
+
+    for (const hand of hands) {
+        const stream = handStreams[hand];
+
+        for (let i = 0; i < stream.length; i++) {
+            const currItem = stream[i];
+            const currNotes = currItem.notes;
+            const currStartBp = getFloorTactus(currItem.timestamp, gtMap);
+
+            // Helper to extract raw duration in time/ticks from midiPtr
+            const getRawDuration = (bp: BeatPoint) => {
+                if (bp.midiPtr.offTimeStamp !== undefined) {
+                    return Math.max(0, bp.midiPtr.offTimeStamp - bp.midiPtr.timestamp);
+                }
+                return 0; // Fallback if offTimeStamp is missing
+            };
+
+            // --- Handle Last Note ---
+            if (i + 1 >= stream.length) {
+                for (const bp of currNotes) {
+                    const rawDur = getRawDuration(bp);
+                    const offsetBp = getFloorTactus(bp.timestamp + rawDur, gtMap);
+                    bp.duration = Math.max(1.0, offsetBp - currStartBp);
+                }
+                continue;
+            }
+
+            const nextItem = stream[i + 1];
+            const nextStartBp = getFloorTactus(nextItem.timestamp, gtMap);
+
+            // --- CHORD LOGIC ---
+            let maxOrigOffsetBp = 0.0;
+            let maxActualDurationMs = 0.0;
+
+            const noteData: { bpRef: BeatPoint, offBp: number, durMs: number }[] = [];
+
+            for (const bp of currNotes) {
+                const rawDur = getRawDuration(bp);
+                const offBp = getFloorTactus(bp.timestamp + rawDur, gtMap);
+
+                noteData.push({
+                    bpRef: bp,
+                    offBp: offBp,
+                    durMs: rawDur
+                });
+
+                if (offBp > maxOrigOffsetBp) maxOrigOffsetBp = offBp;
+                if (rawDur > maxActualDurationMs) maxActualDurationMs = rawDur;
+            }
+
+            const gap = nextStartBp - maxOrigOffsetBp;
+            const currMaxDurBp = maxOrigOffsetBp - currStartBp;
+
+            let newChordDuration: number;
+
+            // --- Extension Heuristic (Main Chord) ---
+            if (gap <= 0) {
+                newChordDuration = nextStartBp - currStartBp;
+            } else if (gap < 0.5 || (currMaxDurBp <= 0.25 && gap <= 0.5)) {
+                newChordDuration = nextStartBp - currStartBp;
+            } else {
+                const extension = Math.min(2, gap / 2.0);
+                const rawNewDur = currMaxDurBp + extension;
+                newChordDuration = Math.ceil(rawNewDur * 2) / 2;
+                newChordDuration = Math.min(newChordDuration, nextStartBp - currStartBp);
+            }
+
+            // --- Final Assignment ---
+            for (const item of noteData) {
+                const bp = item.bpRef;
+                const durRatio = maxActualDurationMs > 0 ? (item.durMs / maxActualDurationMs) : 1.0;
+
+                const isGraceNote = (durRatio < 0.1) &&
+                    (item.offBp - currStartBp < 0.2) &&
+                    (maxActualDurationMs > 0.5);
+
+                if (isGraceNote) {
+                    bp.duration = 0.125;
+                } else {
+                    bp.duration = Math.max(0.125, newChordDuration);
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -620,8 +552,14 @@ export function findNearestAnchors(
  */
 export function offlineBeatPointsToBPMeasures(beatPoints: BeatPoint[]): BpMeasure[] {
     // console.debug("Start offline beat points conversion", beatPoints)
-    const measures = precomputeBeatGrid(beatPoints)
-    return measures
+    if (beatPoints.length == 0) return []
+    const beatPosList = computeBpPos(beatPoints)
+    // console.debug("precompute measure, beatposlist:", beatPosList)
+    const measures = sliceOfflineMeasures(beatPosList)
+    const refinedMeasures = refineMeter(measures)
+    updateNoteDurationsHeuristic(refinedMeasures, beatPosList);
+
+    return refinedMeasures
 }
 
 

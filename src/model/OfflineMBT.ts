@@ -54,9 +54,9 @@ export default class OfflineMBT {
                 executionProviders: ['wasm'],
                 graphOptimizationLevel: "extended",
             });
-            // await this.testModel();
+            await this.testModel();
             // await this.testHintedGeneration();
-            await this.testSample();
+            // await this.testSample();
         })();
 
         return OfflineMBT.initPromise;
