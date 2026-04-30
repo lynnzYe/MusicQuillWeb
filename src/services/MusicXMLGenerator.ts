@@ -1,5 +1,6 @@
 
 import { Measure, ScoreState, StructuredNote } from "../types/types";
+import { assert } from "../util/util";
 
 const DIVISIONS = 480;
 
@@ -58,7 +59,7 @@ function buildMeasureXml(measure: Measure, isFirstMeasure: boolean): string {
   voiceKeys.forEach((key, idx) => {
     const [staff, voice] = key.split('-').map(Number);
     const xmlVoice = staff === 1 ? voice : (voice + 4);
-    xml += renderVoiceLine(voiceMap.get(key)!, totalDivs, staff, xmlVoice);
+    xml += renderVoiceLine(voiceMap.get(key)!, totalDivs, staff, xmlVoice, measure.keySignature);
     if (idx < voiceKeys.length - 1) {
       xml += `<backup><duration>${totalDivs}</duration></backup>`;
     }
@@ -76,7 +77,7 @@ function buildMeasureXml(measure: Measure, isFirstMeasure: boolean): string {
   return xml;
 }
 
-function renderVoiceLine(notes: StructuredNote[], totalDivs: number, staff: number, voice: number): string {
+function renderVoiceLine(notes: StructuredNote[], totalDivs: number, staff: number, voice: number, keySignature: number): string {
   let xml = '';
   let cursor = 0;
   const onsetMap = new Map<number, StructuredNote[]>();
@@ -95,7 +96,7 @@ function renderVoiceLine(notes: StructuredNote[], totalDivs: number, staff: numb
     const chord = onsetMap.get(onsetDivs)!;
     const durDivs = Math.round(chord[0].duration * DIVISIONS);
     chord.forEach((n, i) => {
-      xml += createNoteXml(n, durDivs, i > 0, staff, voice);
+      xml += createNoteXml(n, durDivs, i > 0, staff, voice, keySignature);
     });
     cursor += durDivs;
   });
@@ -132,8 +133,9 @@ function decomposeDuration(duration: number, staff: number, voice: number, isRes
   return xml;
 }
 
-function createNoteXml(note: StructuredNote, duration: number, isChord: boolean, staff: number, voice: number): string {
-  const { step, alter, octave } = midiToPitch(note.pitch);
+function createNoteXml(note: StructuredNote, duration: number, isChord: boolean, staff: number, voice: number, keySignature: number): string {
+  // const { step, alter, octave } = midiToPitch(note.pitch);
+  const { step, alter, octave } = midiToSpelledPitch(note.pitch, keySignature);
   const { type, dots } = getNoteTypeAndDots(duration);
 
   let noteColor = COLOR_DEFAULT;
@@ -181,4 +183,84 @@ function midiToPitch(midi: number) {
   const steps = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'];
   const alters = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
   return { step: steps[midi % 12], alter: alters[midi % 12], octave: Math.floor(midi / 12) - 1 };
+}
+
+
+// Sharps: F, C, G, D, A, E, B (first sharp is F (Gmaj), then C (Dmaj), ...)
+const sharpOrder = [5, 0, 7, 2, 9, 4, 11];
+// Flats: B, E, A, D, G, C, F
+const flatOrder = [11, 4, 9, 2, 7, 0, 5];
+const chromaticMap: Record<number, { stepIncre: number, alter: number }> = {
+  1: { stepIncre: -1, alter: 1 },
+  3: { stepIncre: 1, alter: -1 },
+  6: { stepIncre: -1, alter: 1 },
+  8: { stepIncre: -1, alter: 1 }, // e.g. G# in C maj. This is to count for minor keys +6 +7 s.d. but sacrifices iv chord ;_; mode mixture - Ab
+  10: { stepIncre: 1, alter: -1 }
+};
+
+
+function findDiatonicSpelling(pitchClass: number, fifth: number) {
+  const keyAlters: Record<number, number> = {};
+  if (fifth > 0) {
+    for (let i = 0; i < fifth; i++) keyAlters[sharpOrder[i]] = 1;
+  } else if (fifth < 0) {
+    for (let i = 0; i < Math.abs(fifth); i++) keyAlters[flatOrder[i]] = -1;
+  }
+
+  const standardMap: Record<number, { step: string, alter: number }> = {
+    0: { step: 'C', alter: 0 },
+    2: { step: 'D', alter: 0 },
+    4: { step: 'E', alter: 0 },
+    5: { step: 'F', alter: 0 },
+    7: { step: 'G', alter: 0 },
+    9: { step: 'A', alter: 0 },
+    11: { step: 'B', alter: 0 }
+  };
+
+  for (const [pc, spell] of Object.entries(standardMap)) {
+    const p = parseInt(pc);
+    const accidental = keyAlters[p] || 0;
+    const actualPitchClass = (p + accidental + 12) % 12;
+
+    if (actualPitchClass === pitchClass) {
+      return { step: spell.step, alter: accidental };
+    }
+  }
+  return { step: null, alter: null }
+}
+
+function getRelativePitchClass(pitchClass: number, fifths: number): number {
+  // 1. Calculate the Tonic (Root) of the key.
+  // Each step in the circle of fifths adds 7 semitones.
+  const tonicPitchClass = (fifths * 7 % 12 + 12) % 12;
+
+  // 2. Subtract Tonic from the MIDI pitch class to get the distance.
+  return (pitchClass - tonicPitchClass + 12) % 12;
+}
+
+
+export function midiToSpelledPitch(midi: number, fifth: number) {
+  const pitchClass = midi % 12;
+  const octave = Math.floor(midi / 12) - 1;
+
+  // 1. Check diatonic - if so immediately return
+  const { step, alter } = findDiatonicSpelling(midi % 12, fifth)
+  if (step != null) {
+    return { step: step, alter: alter, octave: octave }
+  }
+  // console.debug("step:", step)
+
+  // 2. Case Chromatic: how to "spell" non-diatonic notes
+  const relativePitchClass = getRelativePitchClass(pitchClass, fifth)
+  // After applying the stepIncre, the pitch should definitely be one of the diatonics.
+  const relPitchInfo = chromaticMap[relativePitchClass]
+  const basePitch = (pitchClass + relPitchInfo.stepIncre + 12) % 12 // basePitch must be diatonic
+  const { step: baseStep, alter: baseAlter } = findDiatonicSpelling(basePitch, fifth)
+  // console.debug('modulator', pitchClass, 'after mod:', basePitch, pitchClass, relPitchInfo)
+  assert((baseStep != null) && (baseAlter != null), 'step must be diatonic after modulating chromatics')
+  return {
+    step: baseStep,
+    alter: baseAlter! + relPitchInfo.alter,
+    octave
+  };
 }

@@ -4,8 +4,8 @@ import { assert, getMidiID } from '../util/util';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore';
 import { DurUpdateDict } from './OnlineInterpolator';
 
-const REFINE_DBT_BUFFER_COUNT = 4;
-const REFINE_BUFFER_NOTE_COUNT = 64;
+const REFINE_DBT_BUFFER_COUNT = 8;
+const SHIFT_ENCODER_NOTE_COUNT = 8;
 const LOOKAHEAD_NOTE_COUNT = 16;
 const OFFLINE_CTX_MAX_LEN = 64;
 
@@ -163,7 +163,7 @@ export class TranscriptionManager {
 
     private shouldOfflineRefine(): boolean {
         if (!this.enableOffline) return false;
-        return this.pendingDownbeatCount > REFINE_DBT_BUFFER_COUNT || this.pendingNoteCount > REFINE_BUFFER_NOTE_COUNT;
+        return this.pendingDownbeatCount > REFINE_DBT_BUFFER_COUNT || this.pendingNoteCount > SHIFT_ENCODER_NOTE_COUNT;
     }
 
     private requestOfflineRefinement() {
