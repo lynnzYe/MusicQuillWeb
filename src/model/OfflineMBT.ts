@@ -90,8 +90,11 @@ export default class OfflineMBT {
         let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
         const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
 
+        // FIX #1: Extract the anonymous tensor to a variable so we can dispose of it
+        const initDecInput = new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]);
+
         const initResult = await this.decoderInitSession.run({
-            dec_input: new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]),
+            dec_input: initDecInput,
             enc_hidden, enc_sin, enc_cos,
             enc_mask: encMask,
             position_offset: initPosOffset,
@@ -110,6 +113,7 @@ export default class OfflineMBT {
         // Cleanup Init
         initResult.logits.dispose();
         initPosOffset.dispose();
+        initDecInput.dispose(); // <--- Disposing Fix #1
 
         // 3. Iterative Decoding
         console.group("Dec Predict")
@@ -174,6 +178,10 @@ export default class OfflineMBT {
         // Final Cleanup
         encInput.dispose();
         encMask.dispose();
+
+        // FIX #2: Dispose of ALL encoder output tensors
+        Object.values(encFeats).forEach(t => t.dispose());
+
         Object.values(currentKVCaches).forEach(t => t.dispose());
 
         return generated;
