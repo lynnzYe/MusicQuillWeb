@@ -94,7 +94,7 @@ const App: React.FC = () => {
         return Array.from(map.values());
       });
     };
-    
+
     // 2. Handle Score Rendering
     manager.current.onScoreUpdate = (scoreState: ScoreState) => {
       const generatedXml = convertScoreToMusicXML(scoreState);
@@ -225,7 +225,7 @@ const App: React.FC = () => {
   // Entry point for Instananeous PM2S
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
-      sendNoteOn(inputPitch, velocity);  // First route the MIDI event to synthesizer
+      sendNoteOn(inputPitch, velocity); // First route the MIDI event to synthesizer
       if (!isRecordingRef.current) return;
 
       const event: RawMidiEvent = {
@@ -334,10 +334,10 @@ const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg font-black tracking-tight text-slate-900 leading-none">
-              MusicQuill
+              Magic Quill
             </h1>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-              Real-time Transcription Engine
+              Instantaneous PM2S Transcription Engine
             </span>
           </div>
         </div>
