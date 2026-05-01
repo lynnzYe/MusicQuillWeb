@@ -54,9 +54,9 @@ export default class OfflineMBT {
                 executionProviders: ['wasm'],
                 graphOptimizationLevel: "extended",
             });
-            await this.testModel();
+            // await this.testModel();
             // await this.testHintedGeneration();
-            // await this.testSample();
+            await this.testSample();
         })();
 
         return OfflineMBT.initPromise;
@@ -77,114 +77,131 @@ export default class OfflineMBT {
         let maxNewLen = maxNote < 0
             ? Math.floor((midiTokens.length - prevBeatTokenLen) / 2) * 2
             : maxNote * 2;
-
         const seqLenEnc = midiTokens.length;
 
-        // 1. Run Encoder
-        const encInput = new ort.Tensor('int64', BigInt64Array.from(midiTokens.map(BigInt)), [batchSize, seqLenEnc]);
-        const encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
-        const encFeats = await this.encoderSession.run({ enc_input: encInput, enc_mask: encMask });
-        const { enc_hidden, enc_sin, enc_cos } = encFeats;
-
-        // 2. Initial Decoder Pass (Prefill)
-        let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
-        const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
-
-        // FIX #1: Extract the anonymous tensor to a variable so we can dispose of it
-        const initDecInput = new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]);
-
-        const initResult = await this.decoderInitSession.run({
-            dec_input: initDecInput,
-            enc_hidden, enc_sin, enc_cos,
-            enc_mask: encMask,
-            position_offset: initPosOffset,
-        });
-
-        // Extract first prediction and init KV Caches
-        let nextToken = this.greedySelect(initResult.logits);
+        // Declare long-lived tensors outside the try block so 'finally' can see them
+        let encInput: ort.Tensor | null = null;
+        let encMask: ort.Tensor | null = null;
+        let encFeats: Record<string, ort.Tensor> | null = null;
         let currentKVCaches: Record<string, ort.Tensor> = {};
-        for (let l = 0; l < nLayers; l++) {
-            currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
-            currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
-            currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
-            currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
-        }
 
-        // Cleanup Init
-        initResult.logits.dispose();
-        initPosOffset.dispose();
-        initDecInput.dispose(); // <--- Disposing Fix #1
+        try {
+            // 1. Run Encoder
+            encInput = new ort.Tensor('int64', BigInt64Array.from(midiTokens.map(BigInt)), [batchSize, seqLenEnc]);
+            encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
+            encFeats = await this.encoderSession.run({ enc_input: encInput, enc_mask: encMask });
+            const { enc_hidden, enc_sin, enc_cos } = encFeats;
 
-        // 3. Iterative Decoding
-        console.group("Dec Predict")
-        const tqdm = new Tqdm();
-        for (let i = 0; i < maxNewLen; i++) {
-            if ((i + 1) % 5 === 0) console.debug(tqdm.update(i, maxNewLen));
+            // 2. Initial Decoder Pass (Prefill)
+            let generated = [this.BOS_TOKEN_ID, ...(prevBeatTokens ?? [])];
+            const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
+            const initDecInput = new ort.Tensor('int64', BigInt64Array.from(generated.map(BigInt)), [batchSize, generated.length]);
 
-            generated.push(nextToken);
-            if (nextToken === this.EOS_TOKEN_ID) break;
-
-            const currentSeqLen = generated.length; // Index for the token we just added
-            const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(nextToken)]), [batchSize, 1]);
-            const decMask = new ort.Tensor('bool', new Uint8Array(currentSeqLen).fill(1), [batchSize, 1, 1, currentSeqLen]);
-            const iterPosOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(currentSeqLen - 1)]), [batchSize, 1]);
-
-            // Build Inputs with flexible KV naming
-            const inputs: Record<string, ort.Tensor> = {
-                dec_input: decInput,
+            const initResult = await this.decoderInitSession.run({
+                dec_input: initDecInput,
                 enc_hidden, enc_sin, enc_cos,
-                dec_mask: decMask,
                 enc_mask: encMask,
-                position_offset: iterPosOffset,
-            };
+                position_offset: initPosOffset,
+            });
+
+            // Extract first prediction and init KV Caches
+            let nextToken = this.greedySelect(initResult.logits);
 
             for (let l = 0; l < nLayers; l++) {
-                ['sk', 'sv', 'ck', 'cv'].forEach(type => {
-                    const pastKey = `past_${type}_${l}`;
-                    const newKey = `new_${type}_${l}`;
-                    const cache = currentKVCaches[pastKey];
-
-                    if (iterInputNames.includes(pastKey)) inputs[pastKey] = cache;
-                    else if (iterInputNames.includes(`${newKey}_orig`)) inputs[`${newKey}_orig`] = cache;
-                    else if (iterInputNames.includes(newKey)) inputs[newKey] = cache;
-                });
+                currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
+                currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
+                currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
+                currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
             }
 
-            const result = await this.decoderIterSession.run(inputs);
+            // Cleanup Init inputs
+            initPosOffset.dispose();
+            initDecInput.dispose();
 
-            // Update for next loop
-            const oldCaches = currentKVCaches;
-            nextToken = this.greedySelect(result.logits);
-
-            const newCaches: Record<string, ort.Tensor> = {};
-            for (let l = 0; l < nLayers; l++) {
-                newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
-                newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
-                newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
-                newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+            // FIX #3: Iterate over initResult and dispose of ANYTHING we didn't save to currentKVCaches
+            for (const key in initResult) {
+                if (!Object.values(currentKVCaches).includes(initResult[key])) {
+                    initResult[key].dispose();
+                }
             }
 
-            // Disposal Logic
-            Object.values(oldCaches).forEach(t => t.dispose());
-            result.logits.dispose();
-            decInput.dispose();
-            decMask.dispose();
-            iterPosOffset.dispose();
+            // 3. Iterative Decoding
+            console.group("Dec Predict")
+            const tqdm = new Tqdm();
+            for (let i = 0; i < maxNewLen; i++) {
+                if ((i + 1) % 5 === 0) console.debug(tqdm.update(i, maxNewLen));
 
-            currentKVCaches = newCaches;
+                generated.push(nextToken);
+                if (nextToken === this.EOS_TOKEN_ID) break;
+
+                const currentSeqLen = generated.length;
+
+                // Declare these here so we can reliably clean them up at the end of the loop
+                const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(nextToken)]), [batchSize, 1]);
+                const decMask = new ort.Tensor('bool', new Uint8Array(currentSeqLen).fill(1), [batchSize, 1, 1, currentSeqLen]);
+                const iterPosOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(currentSeqLen - 1)]), [batchSize, 1]);
+
+                const inputs: Record<string, ort.Tensor> = {
+                    dec_input: decInput,
+                    enc_hidden, enc_sin, enc_cos,
+                    dec_mask: decMask,
+                    enc_mask: encMask,
+                    position_offset: iterPosOffset,
+                };
+
+                for (let l = 0; l < nLayers; l++) {
+                    ['sk', 'sv', 'ck', 'cv'].forEach(type => {
+                        const pastKey = `past_${type}_${l}`;
+                        const newKey = `new_${type}_${l}`;
+                        const cache = currentKVCaches[pastKey];
+
+                        if (iterInputNames.includes(pastKey)) inputs[pastKey] = cache;
+                        else if (iterInputNames.includes(`${newKey}_orig`)) inputs[`${newKey}_orig`] = cache;
+                        else if (iterInputNames.includes(newKey)) inputs[newKey] = cache;
+                    });
+                }
+
+                const result = await this.decoderIterSession.run(inputs);
+
+                const oldCaches = currentKVCaches;
+                nextToken = this.greedySelect(result.logits);
+
+                const newCaches: Record<string, ort.Tensor> = {};
+                for (let l = 0; l < nLayers; l++) {
+                    newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
+                    newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
+                    newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
+                    newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+                }
+
+                // Disposal Logic inside loop
+                Object.values(oldCaches).forEach(t => t.dispose());
+                decInput.dispose();
+                decMask.dispose();
+                iterPosOffset.dispose();
+
+                // FIX #3 (Iterative): Dispose anything in result we aren't saving
+                for (const key in result) {
+                    if (!Object.values(newCaches).includes(result[key])) {
+                        result[key].dispose();
+                    }
+                }
+
+                currentKVCaches = newCaches;
+            }
+            console.groupEnd()
+
+            return generated;
+
+        } finally {
+            // GUARANTEED CLEANUP: This runs even if an error is thrown, or if the loop 'breaks' early
+            encInput?.dispose();
+            encMask?.dispose();
+            if (encFeats) {
+                Object.values(encFeats).forEach(t => t.dispose());
+            }
+            Object.values(currentKVCaches).forEach(t => t.dispose());
         }
-        console.groupEnd()
-
-        // Final Cleanup
-        encInput.dispose();
-        encMask.dispose();
-
-        // FIX #2: Dispose of ALL encoder output tensors
-        Object.values(encFeats).forEach(t => t.dispose());
-
-        Object.values(currentKVCaches).forEach(t => t.dispose());
-
-        return generated;
     }
 
 

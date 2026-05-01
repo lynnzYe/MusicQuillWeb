@@ -5,7 +5,7 @@ import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } fr
 import { DurUpdateDict } from './OnlineInterpolator';
 
 const REFINE_DBT_BUFFER_COUNT = 8;
-const SHIFT_ENCODER_NOTE_COUNT = 8;
+const SHIFT_ENCODER_NOTE_COUNT = 12;
 const LOOKAHEAD_NOTE_COUNT = 16;
 const OFFLINE_CTX_MAX_LEN = 64;
 
@@ -73,6 +73,7 @@ export class TranscriptionManager {
         }
         if (event.type === 'cc') {
             console.info("Controller event received, but downbeat handling not yet implemented due to major refactor")
+            return
         }
         this.fastWorker.postMessage({ type: 'transcribeMidi', event, hint });
     }
@@ -127,7 +128,7 @@ export class TranscriptionManager {
                         const origMidi = this.rawOnsetMap.get(getMidiID(existingPoint.midiPtr))
                         if (origMidi) {
                             origMidi.offTimeStamp = update.offTimeStamp
-                        } else{
+                        } else {
                             console.warn("Dur update: cannot find original midi!")
                         }
                     }
@@ -168,6 +169,7 @@ export class TranscriptionManager {
 
     private requestOfflineRefinement() {
         // 1. Reset counters immediately so we don't spam the HeavyWorker
+        const totalPendingNoteCount = this.pendingNoteCount
         this.pendingNoteCount = 0;
         this.pendingDownbeatCount = 0;
 
@@ -182,6 +184,7 @@ export class TranscriptionManager {
         const targetNoteCount = Math.max(0, endIdx - LOOKAHEAD_NOTE_COUNT - this.offlinePtr);
 
         if (targetNoteCount === 0) return;
+        this.pendingNoteCount = totalPendingNoteCount - targetNoteCount // only consume num processed
 
         const pastBeatPoints = this.beatPoints.slice(startIdx, startIdx + nNoteContext);
         // console.debug("Offline refinement start, slided index:", startIdx, endIdx, 'context:', nNoteContext, 'target count:', targetNoteCount, 'midiseq:', midiSeq, 'past beat points:', pastBeatPoints)

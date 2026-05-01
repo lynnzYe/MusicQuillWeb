@@ -191,7 +191,7 @@ const App: React.FC = () => {
   const hintDownbeat = useCallback(() => {
     if (!isRecordingRef.current) return;
     downbeatHintRef.current = true;
-    if (playBeatRef.current) clickBeat(true);
+    // if (playBeatRef.current) clickBeat(true);
   }, [clickBeat]);
 
   const sendNoteOn = useCallback(
