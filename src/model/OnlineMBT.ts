@@ -51,7 +51,7 @@ class OnlineMBT {
         await mbtTestPromise
         await this.dec.init();
         // Warm start
-        this.track(0, 21, 0);
+        await this.track(0, 21, 0);
         this.reset();
     }
 

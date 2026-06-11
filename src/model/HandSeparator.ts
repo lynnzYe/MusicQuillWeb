@@ -1,5 +1,5 @@
-const DEFAULT_LEFT_CENTROID = 60
-const DEFAULT_RIGHT_CENTROID = 72
+const DEFAULT_LEFT_CENTROID = 52
+const DEFAULT_RIGHT_CENTROID = 62
 
 export class HandSeparator {
     // Initial guesses: e.g. Left hand around C3 (48), Right hand around C5 (72)

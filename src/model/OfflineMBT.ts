@@ -237,128 +237,156 @@ export default class OfflineMBT {
 
         const encTokens = t['input_enc'][0];
         const decTokens = t['input_dec'][0];
-        const expectedLogits = t['logits'][0]; // Shape: [Seq, 1, Vocab]
+        const expectedLogits = t['logits'][0];
 
         const batchSize = 1;
         const seqLenEnc = encTokens.length;
         const nDecLayers = 3;
 
-        // 1. Encoder pass
-        const encInput = new ort.Tensor('int64', BigInt64Array.from(encTokens.map(BigInt)), [batchSize, seqLenEnc]);
-        const encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
-
-        const encFeats = await this.encoderSession!.run({
-            enc_input: encInput,
-            enc_mask: encMask
-        }) as Record<string, ort.Tensor>;
-
-        const { enc_hidden, enc_sin, enc_cos } = encFeats;
-        // console.debug('Encoder result received');
-
+        // Declare long-lived tensors outside try block
+        let encInput: ort.Tensor | null = null;
+        let encMask: ort.Tensor | null = null;
+        let encFeats: Record<string, ort.Tensor> | null = null;
         let currentKVCaches: Record<string, ort.Tensor> = {};
-        let totalMSE = 0;
 
-        // --- STEP 0: INITIAL DECODER PASS (Prefill) ---
-        // In Python check_onnx_gen: current_dec_input = dec_tokens[:, 0:1]
-        const initDecInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[0])]), [batchSize, 1]);
-        const initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
+        let initDecInput: ort.Tensor | null = null;
+        let initPosOffset: ort.Tensor | null = null;
 
-        const initResult = await this.decoderInitSession!.run({
-            dec_input: initDecInput,
-            enc_hidden, enc_sin, enc_cos,
-            enc_mask: encMask,
-            position_offset: initPosOffset
-        }) as Record<string, ort.Tensor>;
-        // console.debug('Initial decoder pass');
+        try {
+            // 1. Encoder pass
+            encInput = new ort.Tensor('int64', BigInt64Array.from(encTokens.map(BigInt)), [batchSize, seqLenEnc]);
+            encMask = new ort.Tensor('bool', new Uint8Array(seqLenEnc).fill(1), [batchSize, 1, 1, seqLenEnc]);
 
-        // Update caches from Init
-        for (let l = 0; l < nDecLayers; l++) {
-            currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
-            currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
-            currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
-            currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
-        }
+            encFeats = await this.encoderSession!.run({
+                enc_input: encInput,
+                enc_mask: encMask
+            }) as Record<string, ort.Tensor>;
 
-        // Compare Step 0 Logits
-        totalMSE += this.calculateMSE(initResult.logits.data as Float32Array, expectedLogits[0]);
-        initResult.logits.dispose();
+            const { enc_hidden, enc_sin, enc_cos } = encFeats;
 
-        // --- STEPS 1 to N: ITERATIVE DECODER PASS ---
-        const startTime = performance.now();
-        const totalSteps = expectedLogits.length;
-        const iterInputNames = this.decoderIterSession!.inputNames; // Get expected input names
+            let totalMSE = 0;
 
-        console.group("Iter Dec Inference")
-        const tqdm = new Tqdm()
-        for (let i = 1; i < totalSteps; i++) {
-            if ((i + 1) % 16 === 0) console.debug(tqdm.update(i, totalSteps));
+            // --- STEP 0: INITIAL DECODER PASS (Prefill) ---
+            initDecInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[0])]), [batchSize, 1]);
+            initPosOffset = new ort.Tensor('int64', BigInt64Array.from([0n]), [batchSize, 1]);
 
-            const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[i])]), [batchSize, 1]);
-            const posOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(i)]), [batchSize, 1]);
-            const decMask = new ort.Tensor('bool', new Uint8Array(i + 1).fill(1), [batchSize, 1, 1, i + 1]);
-
-            // 1. Build base inputs
-            const iterInputs: Record<string, ort.Tensor> = {
-                dec_input: decInput,
+            const initResult = await this.decoderInitSession!.run({
+                dec_input: initDecInput,
                 enc_hidden, enc_sin, enc_cos,
-                dec_mask: decMask,
                 enc_mask: encMask,
-                position_offset: posOffset,
-            };
+                position_offset: initPosOffset
+            }) as Record<string, ort.Tensor>;
 
-            // 2. Map KV caches to required names (Handling the _orig suffix just like Python)
             for (let l = 0; l < nDecLayers; l++) {
-                const cacheTypes = ['sk', 'sv', 'ck', 'cv'];
-                for (const cacheType of cacheTypes) {
-                    const pastKey = `past_${cacheType}_${l}`;
-                    const newKey = `new_${cacheType}_${l}`;
-                    const cacheTensor = currentKVCaches[pastKey];
+                currentKVCaches[`past_sk_${l}`] = initResult[`new_sk_${l}`];
+                currentKVCaches[`past_sv_${l}`] = initResult[`new_sv_${l}`];
+                currentKVCaches[`past_ck_${l}`] = initResult[`new_ck_${l}`];
+                currentKVCaches[`past_cv_${l}`] = initResult[`new_cv_${l}`];
+            }
 
-                    if (iterInputNames.includes(pastKey)) {
-                        iterInputs[pastKey] = cacheTensor;
-                    } else if (iterInputNames.includes(`${newKey}_orig`)) {
-                        iterInputs[`${newKey}_orig`] = cacheTensor;
-                    } else if (iterInputNames.includes(newKey)) {
-                        iterInputs[newKey] = cacheTensor;
-                    }
+            totalMSE += this.calculateMSE(initResult.logits.data as Float32Array, expectedLogits[0]);
+
+            // Clean up initResult using your dynamic pattern
+            for (const key in initResult) {
+                if (!Object.values(currentKVCaches).includes(initResult[key])) {
+                    initResult[key].dispose();
                 }
             }
 
-            // 3. Run inference
-            const result = await this.decoderIterSession!.run(iterInputs) as Record<string, ort.Tensor>;
+            // Clean up init inputs immediately
+            initDecInput.dispose();
+            initDecInput = null;
+            initPosOffset.dispose();
+            initPosOffset = null;
 
-            // 4. Parity Check
-            const stepMSE = this.calculateMSE(result.logits.data as Float32Array, expectedLogits[i]);
-            totalMSE += stepMSE
+            // --- STEPS 1 to N: ITERATIVE DECODER PASS ---
+            const totalSteps = expectedLogits.length;
+            const iterInputNames = this.decoderIterSession!.inputNames;
 
-            // 5. Update KV Caches
-            const oldCaches = currentKVCaches;
-            const newCaches: Record<string, ort.Tensor> = {};
+            console.group("Iter Dec Inference");
+            const tqdm = new Tqdm();
 
-            for (let l = 0; l < nDecLayers; l++) {
-                newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
-                newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
-                newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
-                newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+            for (let i = 1; i < totalSteps; i++) {
+                if ((i + 1) % 16 === 0) console.debug(tqdm.update(i, totalSteps));
+
+                const decInput = new ort.Tensor('int64', BigInt64Array.from([BigInt(decTokens[i])]), [batchSize, 1]);
+                const posOffset = new ort.Tensor('int64', BigInt64Array.from([BigInt(i)]), [batchSize, 1]);
+                const decMask = new ort.Tensor('bool', new Uint8Array(i + 1).fill(1), [batchSize, 1, 1, i + 1]);
+
+                const iterInputs: Record<string, ort.Tensor> = {
+                    dec_input: decInput,
+                    enc_hidden, enc_sin, enc_cos,
+                    dec_mask: decMask,
+                    enc_mask: encMask,
+                    position_offset: posOffset,
+                };
+
+                for (let l = 0; l < nDecLayers; l++) {
+                    const cacheTypes = ['sk', 'sv', 'ck', 'cv'];
+                    for (const cacheType of cacheTypes) {
+                        const pastKey = `past_${cacheType}_${l}`;
+                        const newKey = `new_${cacheType}_${l}`;
+                        const cacheTensor = currentKVCaches[pastKey];
+
+                        if (iterInputNames.includes(pastKey)) {
+                            iterInputs[pastKey] = cacheTensor;
+                        } else if (iterInputNames.includes(`${newKey}_orig`)) {
+                            iterInputs[`${newKey}_orig`] = cacheTensor;
+                        } else if (iterInputNames.includes(newKey)) {
+                            iterInputs[newKey] = cacheTensor;
+                        }
+                    }
+                }
+
+                const result = await this.decoderIterSession!.run(iterInputs) as Record<string, ort.Tensor>;
+
+                const stepMSE = this.calculateMSE(result.logits.data as Float32Array, expectedLogits[i]);
+                totalMSE += stepMSE;
+
+                const oldCaches = currentKVCaches;
+                const newCaches: Record<string, ort.Tensor> = {};
+
+                for (let l = 0; l < nDecLayers; l++) {
+                    newCaches[`past_sk_${l}`] = result[`new_sk_${l}`];
+                    newCaches[`past_sv_${l}`] = result[`new_sv_${l}`];
+                    newCaches[`past_ck_${l}`] = result[`new_ck_${l}`];
+                    newCaches[`past_cv_${l}`] = result[`new_cv_${l}`];
+                }
+
+                Object.values(oldCaches).forEach(t => t.dispose());
+                decInput.dispose();
+                posOffset.dispose();
+                decMask.dispose();
+
+                // Clean up result using dynamic pattern
+                for (const key in result) {
+                    if (!Object.values(newCaches).includes(result[key])) {
+                        result[key].dispose();
+                    }
+                }
+
+                currentKVCaches = newCaches;
             }
+            console.groupEnd();
 
-            // 6. Dispose ALL unused tensors to prevent WASM OOM hangs
-            Object.values(oldCaches).forEach(t => t.dispose());
-            decInput.dispose();
-            posOffset.dispose();
-            decMask.dispose();
+            if (totalMSE > 0.015) {
+                throw Error(`OfflineMBT test failed with total MSE ${totalMSE.toFixed(4)}`);
+            }
+            const finalAvgMSE = totalMSE / totalSteps;
+            console.info(`✅ Decoder Test Passed. Total MSE: ${totalMSE.toFixed(5)}, Average MSE: ${finalAvgMSE.toFixed(5)}`);
 
-            // CRITICAL: Dispose logits! It is recreated every step and not carried forward.
-            result.logits.dispose();
+        } finally {
+            // GUARANTEED CLEANUP
+            encInput?.dispose();
+            encMask?.dispose();
+            initDecInput?.dispose();
+            initPosOffset?.dispose();
 
-            currentKVCaches = newCaches;
+            if (encFeats) {
+                Object.values(encFeats).forEach(t => t.dispose());
+            }
+            Object.values(currentKVCaches).forEach(t => t.dispose());
         }
-        console.groupEnd()
-        if (totalMSE > 0.015) {
-            throw Error(`OfflineMBT test failed with total MSE ${totalMSE.toFixed(4)}`)
-        }
-        const finalAvgMSE = totalMSE / totalSteps;
-        console.info(`✅ Decoder Test Passed. Total MSE: ${totalMSE.toFixed(5)}, Average MSE: ${finalAvgMSE.toFixed(5)}`);
     }
 
     /**

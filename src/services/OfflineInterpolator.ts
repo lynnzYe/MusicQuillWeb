@@ -608,6 +608,10 @@ export function sliceOfflineMeasures(bpPositions: BpPos[]): BpMeasure[] {
                 (nextBp.timestamp - curr.timestamp) > TACTUS_MAX_GAP_LIMIT)
         ) {
             isNewMeasure = true;
+        // } else if (curr.tactus == nextBp.tactus && curr.tatum == nextBp.tatum) {
+        //     if (Math.abs(nextBp.timestamp - curr.timestamp) > 500) {
+        //         isNewMeasure = true;
+        //     }
         }
 
         if (!isNewMeasure) continue;

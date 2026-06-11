@@ -4,10 +4,10 @@ import { assert, getMidiID } from '../util/util';
 import { beatPointsToMeasure, bpMeasureToScoreMeasures, measureToScoreState } from './BeatPointToScore';
 import { DurUpdateDict } from './OnlineInterpolator';
 
-const REFINE_DBT_BUFFER_COUNT = 8;
-const SHIFT_ENCODER_NOTE_COUNT = 12;
+const REFINE_DBT_BUFFER_COUNT = 20;
+const SHIFT_ENCODER_NOTE_COUNT = 32;
 const LOOKAHEAD_NOTE_COUNT = 16;
-const OFFLINE_CTX_MAX_LEN = 64;
+const OFFLINE_CTX_MAX_LEN = 32;
 
 export class TranscriptionManager {
     private fastWorker: Worker;
@@ -157,6 +157,8 @@ export class TranscriptionManager {
         // Splice the refined offline predictions back into the main state
         const spliceIndex = startIdx + Math.min(OFFLINE_CTX_MAX_LEN, this.offlinePtr - startIdx);
         this.beatPoints.splice(spliceIndex, targetNoteCount, ...refinedBeatPoints);
+
+        // console.debug("Beat points:, ", this.beatPoints)
 
         this.offlinePtr += targetNoteCount;
         this.triggerScoreRepaint();

@@ -20,7 +20,7 @@ import {
   ModelStatus,
 } from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
-import { emptyMeasure } from "./src/services/OldTranscriptionEngine";
+import { emptyMeasure } from "./src/services/TranscriptionEngines";
 import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
@@ -44,7 +44,7 @@ const App: React.FC = () => {
   const [midiInputs, setInputs] = useState<MidiPortInfo[]>([]);
   const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
-  const [selectedOutput, setSelectedOutput] = useState<string>("local");
+  const [selectedOutput, setSelectedOutput] = useState<string>("none");
   const [playBeat, setPlayBeat] = useState<boolean>(true);
 
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
@@ -197,6 +197,8 @@ const App: React.FC = () => {
   const sendNoteOn = useCallback(
     (pitch: number, velocity: number = 100) => {
       if (selectedOutput === "local") playNote(pitch, velocity);
+      else if (selectedOutput === "none") {
+      } // Do nothing
       else midiManager.send(0x90, pitch, velocity);
     },
     [selectedOutput, playNote],
@@ -414,6 +416,7 @@ const App: React.FC = () => {
                   onChange={handleOutputDestChange}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                 >
+                  <option value="none">None</option>
                   <option value="local">Local Grand Piano</option>
                   {midiOutputs.map((output) => (
                     <option key={output.id} value={output.id}>

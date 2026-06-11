@@ -7,6 +7,16 @@ import { HandSeparator } from '../model/HandSeparator';
 import { createBpointID } from '../util/util';
 import { DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES } from 'react';
 
+export const emptyMeasure =
+{
+    measures: JSON.parse(JSON.stringify([{
+        number: 1,
+        notes: [],
+        timeSignature: [4, 4],
+        keySignature: 0
+    }]))
+};
+
 // --- REALTIME ENGINE (Fast, Stateful) ---
 export class RealtimeEngine {
     private beatTracker: OnlineMBT;
@@ -133,9 +143,9 @@ export class RefineEngine {
         // console.debug("sliced beat phase", newBeatPhases)
 
         // 5. Map back to BeatPoints
-        console.debug("midi seq:", midiSeq)
+        // console.debug("midi seq:", midiSeq)
         const targetMidiSeq = midiSeq.slice(pastBeatPoints.length, Math.min(pastBeatPoints.length + targetNoteCount, midiSeq.length));
-        console.debug("target midi seq:", targetMidiSeq, midiSeq.length - targetNoteCount)
+        // console.debug("target midi seq:", targetMidiSeq, midiSeq.length - targetNoteCount)
         return this.beatPhaseToBeatPoints(targetMidiSeq, newBeatPhases);
     }
 
