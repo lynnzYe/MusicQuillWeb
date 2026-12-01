@@ -3,10 +3,10 @@ import * as ort from "onnxruntime-web";
 const HIDDEN_SIZE = 128;
 const NUM_LAYERS = 2;
 
-const CKPT_DIR = self.location.origin + "/MusicQuill";
+const CKPT_DIR = self.location.origin + "/MusicQuillWeb";
 
 ort.env.logLevel = "error";
-ort.env.wasm.wasmPaths = self.location.origin + "/MusicQuill/wasm/";
+ort.env.wasm.wasmPaths = self.location.origin + "/MusicQuillWeb/wasm/";
 ort.env.wasm.simd = true;
 
 export class LSTMHiddenState {

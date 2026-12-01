@@ -3,7 +3,7 @@ import * as tf from "@tensorflow/tfjs";
 
 const PIANO_NUM_KEYS = 88;
 const testThres = 0.025;
-const DEFAULT_CKPT_DIR = self.location.origin + "/MusicQuill";
+const DEFAULT_CKPT_DIR = self.location.origin + "/MusicQuillWeb";
 const BEATSS_CKPT_DIR = DEFAULT_CKPT_DIR;
 const SEQ_LEN = 128;
 

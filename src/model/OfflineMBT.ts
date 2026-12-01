@@ -4,9 +4,9 @@ import { Tqdm } from '../util/util'
 
 
 const origin = typeof self !== 'undefined' ? self.location.origin : 'http://localhost:3000';
-const CKPT_DIR = origin + "/MusicQuill";
+const CKPT_DIR = origin + "/MusicQuillWeb";
 ort.env.logLevel = "error";
-ort.env.wasm.wasmPaths = origin + "/MusicQuill/wasm/";
+ort.env.wasm.wasmPaths = origin + "/MusicQuillWeb/wasm/";
 ort.env.wasm.simd = true;
 
 let offlineMbtTestPromise: Promise<void> | null = null;
@@ -509,6 +509,5 @@ const smplDec = [374, 347, 349, 347, 349, 347, 349, 347, 349, 347, 355, 347, 361
     349, 347, 355, 347, 361, 344, 349, 347, 367, 344, 349, 344, 349, 344,
     349, 344, 355]
 const smplBeats = [[3, 0], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [3, 18], [0, 0], [0, 0], [0, 0], [0, 6], [0, 12], [0, 18], [1, 0], [1, 0], [1, 0], [1, 0], [1, 6], [1, 12], [1, 18], [2, 0], [2, 0], [2, 0], [2, 0], [2, 6], [2, 12], [2, 18], [3, 0], [3, 0], [3, 0], [3, 0], [3, 6], [3, 12], [0, 0], [3, 18], [0, 0], [0, 0], [0, 0], [0, 6]]
-
 
 
