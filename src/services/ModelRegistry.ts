@@ -1,10 +1,12 @@
 import { HandSeparator } from "../model/HandSeparator";
 import OnlineMBT from "../model/OnlineMBT";
 import { ModelStatus } from "../types/types";
+import OfflineMBT from '../model/OfflineMBT'
 
 
 export class ModelRegistry {
     beatTracker?: OnlineMBT;
+    bpTracker?: OfflineMBT
     handSeparator?: HandSeparator;
 
     // measurePredictor: MeasureModel;
@@ -15,24 +17,40 @@ export class ModelRegistry {
          * Load all models in the registry
          * :return: Promise - model test status, error, etc.
          */
+        console.debug("Loading engines")
         if (this.loaded) return [];
 
         this.loaded = true
         let modelStats: ModelStatus[] = []
+        /****************************
+         * Init Online Beat Tracker
+         ****************************/
         this.beatTracker = new OnlineMBT();
         try {
             await this.beatTracker.init();
-            modelStats.push({ name: 'OnlineMBT', passedTest: true })
+            modelStats.push({ name: 'OnlineMBT', passedTest: true, enabled: true })
         } catch (err) {
-            modelStats.push({ name: 'OnlineMBT', passedTest: false })
+            console.debug("online mbt err", err)
+            modelStats.push({ name: 'OnlineMBT', passedTest: false, enabled: true })
             this.loaded = false
         }
 
         this.handSeparator = new HandSeparator();
-        modelStats.push({ name: "OnlineHandSeparator", passedTest: true })
+        modelStats.push({ name: "OnlineHandSeparator", passedTest: true, enabled: true })
+        // console.debug("Hand separator init:", this.handSeparator)
 
-        // this.measurePredictor = new MeasureModel();
-        // await this.measurePredictor.loadModel();
+        /****************************
+         * Init Offline Beat Tracker
+         ****************************/
+        this.bpTracker = new OfflineMBT();
+        try {
+            await this.bpTracker.init();
+            modelStats.push({ name: 'OfflineMBT', passedTest: true, enabled: true })
+        } catch (err) {
+            console.debug("offline mbt err", err)
+            modelStats.push({ name: 'OfflineMBT', passedTest: false, enabled: true })
+            this.loaded = false
+        }
 
         return modelStats
     }
@@ -43,8 +61,8 @@ export class ModelRegistry {
         // Do this for all other models
     }
 
-    disposeAll() {
-        this.beatTracker?.dispose()
+    async disposeAll() {
+        await this.beatTracker?.dispose()
         // Do this for all other models
     }
 

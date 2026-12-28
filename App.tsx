@@ -20,13 +20,19 @@ import {
   ModelStatus,
 } from "./src/types/types";
 import EngineStatus from "./src/components/EngineStatus";
-import { TranscriptionEngine } from "./src/services/TranscriptionEngine";
+import { emptyMeasure } from "./src/services/TranscriptionEngines";
 import { convertScoreToMusicXML } from "./src/services/MusicXMLGenerator";
 import { midiManager } from "./src/services/MidiManager";
 import { useSoundFont } from "./src/hooks/useSoundFont";
 import ScoreDisplay from "./src/components/ScoreDisplay";
-import { ModelRegistry } from "./src/services/ModelRegistry";
-import { BEAT_THRES, DOWNBEAT_THRES } from "./src/model/OnlineMBT";
+import {
+  BEAT_THRES,
+  DOWNBEAT_THRES,
+  WAIT_TO_DOWNBEAT,
+} from "./src/model/OnlineMBT";
+
+// Import the new Manager instead of ModelRegistry
+import { TranscriptionManager } from "./src/services/TranscriptionManager";
 
 const App: React.FC = () => {
   const [isRecording, setIsRecording] = useState(false);
@@ -38,107 +44,28 @@ const App: React.FC = () => {
   const [midiInputs, setInputs] = useState<MidiPortInfo[]>([]);
   const [midiOutputs, setOutputs] = useState<MidiPortInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>("");
-  const [selectedOutput, setSelectedOutput] = useState<string>("local");
+  const [selectedOutput, setSelectedOutput] = useState<string>("none");
+  const [playBeat, setPlayBeat] = useState<boolean>(true);
+
   const [currBeatProb, setCurrBeatProb] = useState<number>(0);
   const [currDownbeatProb, setCurrDownbeatProb] = useState<number>(0);
-  const [playBeat, setPlayBeat] = useState<boolean>(false);
-  const isRecordingRef = useRef(isRecording); // Whether currently listening to new MIDI events
+
+  // Worker manager to handle all ML inference / post processing
+  const manager = useRef<TranscriptionManager | null>(null);
+
+  const lastTimestamp = useRef(0);
+  const downbeatHintRef = useRef(false);
+
+  const isRecordingRef = useRef(isRecording);
   useEffect(() => {
     isRecordingRef.current = isRecording;
   }, [isRecording]);
 
-  /*******************************
-   * Initialize once:
-   * - midiManager (Singleton)
-   * - initial music sheet
-   * - inference engines (Online Beat Tracker, Bidirection Model, etc.)
-   *    - load weights
-   *    - run model test etc.
-   ******************************/
+  const playBeatRef = useRef(playBeat);
   useEffect(() => {
-    let isMounted = true;
+    playBeatRef.current = playBeat;
+  }, [playBeat]);
 
-    if (!isMounted) return; // prevent setting state if unmounted
-    // Intialize MIDI Stuff (find ports, check connection, setup callbacks)
-    const initMidi = async () => {
-      const { inputs, outputs } = await midiManager.init();
-
-      setInputs(inputs);
-      setOutputs(outputs);
-
-      if (inputs.length > 0) {
-        setMidiStatus("connected");
-      }
-    };
-
-    initMidi();
-
-    const callback = (status, d1, d2) => {
-      const type = status & 0xf0;
-      if (type === 0x90 && d2 > 0) {
-        noteOnRef.current(d1, d2);
-      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
-        noteOffRef.current(d1);
-      } else if (type === 0xb0) {
-        // Control Change (Controller message)
-        // d1 = controller number (e.g. 1 = mod wheel)
-        // d2 = value (0–127)
-        // console.log("CC", d1, "value", d2);
-        controllerRef.current(d1, d2);
-      }
-    };
-
-    midiManager.onMessage(callback);
-
-    // Initialize SoundFont playback
-    const handleFirstGesture = async () => {
-      await resumeAudio(); // now guaranteed to succeed
-      window.removeEventListener("click", handleFirstGesture);
-      window.removeEventListener("keydown", handleFirstGesture);
-    };
-
-    window.addEventListener("click", handleFirstGesture);
-    window.addEventListener("keydown", handleFirstGesture);
-
-    // Initialize TranscriptionEngine (and relevant models)
-    const initTranscriptionEngine = async () => {
-      const modelRegistry = new ModelRegistry();
-      engineRef.current = new TranscriptionEngine(modelRegistry);
-      const modelStats = await engineRef.current.init();
-      setModelStatus(modelStats);
-    };
-    initTranscriptionEngine();
-
-    // Also set a default empty 4/4 score
-    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
-
-    return () => {
-      isMounted = false;
-      midiManager.offMessage(callback);
-      engineRef.current?.dispose();
-    };
-  }, []);
-
-  // Other OnChange functions (recording status, MIDI in/out port)
-  const toggleRecording = async () => {
-    // Crucial: Resume AudioContext on user gesture
-    await resumeAudio();
-
-    if (!isRecording) {
-      // Start - clear previous transcription
-      engineRef.current.reset();
-      setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
-    }
-    setIsRecording(!isRecording);
-  };
-
-  /**************************
-   * Set Up components:
-   * - Transcription Engine
-   * - MidiHandler
-   * - SoundFont player
-   **************************/
-  const engineRef = useRef(TranscriptionEngine);
   const {
     playNote,
     stopNote,
@@ -148,134 +75,202 @@ const App: React.FC = () => {
     resume: resumeAudio,
   } = useSoundFont("acoustic_grand_piano");
 
-  // For each MIDI note on/off, call drawMidiToScore and ask Transcription Engine to generate musicxml
-  const updateSheetCB = useCallback((state: ScoreState) => {
-    const generatedXml = convertScoreToMusicXML(state);
-    setXml(generatedXml);
+  // Setup Transcription Manager
+  useEffect(() => {
+    if (!manager.current) {
+      manager.current = new TranscriptionManager();
+      manager.current.init();
+    }
+
+    // 1. Handle Initialization status
+    manager.current.onInitDone = (statuses: ModelStatus[]) => {
+      setModelStatus((prev) => {
+        const map = new Map(prev.map((s) => [s.name, s]));
+
+        statuses.forEach((s) => {
+          map.set(s.name, s); // update or insert
+        });
+
+        return Array.from(map.values());
+      });
+    };
+
+    // 2. Handle Score Rendering
+    manager.current.onScoreUpdate = (scoreState: ScoreState) => {
+      const generatedXml = convertScoreToMusicXML(scoreState);
+      setXml(generatedXml);
+    };
+
+    // 3. Handle Metronome / UI Dials
+    manager.current.onBeatProbUpdate = (
+      beatProb: number,
+      downbeatProb: number,
+      event: RawMidiEvent,
+    ) => {
+      if (event.timestamp < lastTimestamp.current) {
+        console.warn("Received async MIDI event");
+      }
+
+      // Heuristic: set to downbeat if exceeds k seconds
+      if (event.timestamp - lastTimestamp.current > 1000 * WAIT_TO_DOWNBEAT) {
+        console.info(
+          `Assuming downbeat as waited more than ${WAIT_TO_DOWNBEAT} seconds`,
+        );
+        beatProb = 1;
+        downbeatProb = 1;
+      }
+      lastTimestamp.current = event.timestamp;
+
+      setCurrBeatProb(beatProb);
+      setCurrDownbeatProb(downbeatProb);
+
+      if (
+        playBeatRef.current &&
+        (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
+      ) {
+        clickBeat(downbeatProb > DOWNBEAT_THRES);
+      }
+    };
+
+    return () => {};
+  }, [clickBeat]);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (!isMounted) return;
+
+    const initMidi = async () => {
+      const { inputs, outputs } = await midiManager.init();
+      setInputs(inputs);
+      setOutputs(outputs);
+      if (inputs.length > 0) setMidiStatus("connected");
+    };
+
+    initMidi();
+
+    const callback = (status: number, d1: number, d2: number) => {
+      const type = status & 0xf0;
+      if (type === 0x90 && d2 > 0) {
+        noteOnRef.current(d1, d2);
+      } else if (type === 0x80 || (type === 0x90 && d2 === 0)) {
+        noteOffRef.current(d1);
+      } else if (type === 0xb0) {
+        controllerRef.current(d1, d2);
+      }
+    };
+
+    midiManager.onMessage(callback);
+
+    const handleFirstGesture = async () => {
+      await resumeAudio();
+      window.removeEventListener("click", handleFirstGesture);
+      window.removeEventListener("keydown", handleFirstGesture);
+    };
+
+    window.addEventListener("click", handleFirstGesture);
+    window.addEventListener("keydown", handleFirstGesture);
+
+    manager.current?.init();
+    setXml(convertScoreToMusicXML(emptyMeasure));
+
+    return () => {
+      isMounted = false;
+      midiManager.offMessage(callback);
+    };
   }, []);
 
-  const drawMidiToScore = useCallback(
-    (event: RawMidiEvent) => {
-      if (!isRecordingRef.current) return;
-      engineRef.current.drawMidiEvent(event, updateSheetCB);
-    },
-    [updateSheetCB],
-  );
+  const toggleRecording = async () => {
+    await resumeAudio();
+    if (!isRecording) {
+      manager.current?.reset();
+      setXml(convertScoreToMusicXML(emptyMeasure));
+    }
+    setIsRecording(!isRecording);
+  };
 
-  const trackBeatProb = useCallback((event: RawMidiEvent) => {
-    if (!isRecordingRef.current) return [0, 0];
-    return engineRef.current.trackBeatProb(event);
-  });
+  const hintDownbeat = useCallback(() => {
+    if (!isRecordingRef.current) return;
+    downbeatHintRef.current = true;
+    // if (playBeatRef.current) clickBeat(true);
+  }, [clickBeat]);
 
-  // MIDI logic - sends to local soundfont or external synthesizer
   const sendNoteOn = useCallback(
     (pitch: number, velocity: number = 100) => {
-      if (selectedOutput == "local") {
-        playNote(pitch, velocity);
-      } else {
-        midiManager.send(0x90, pitch, velocity);
-      }
+      if (selectedOutput === "local") playNote(pitch, velocity);
+      else if (selectedOutput === "none") {
+      } // Do nothing
+      else midiManager.send(0x90, pitch, velocity);
     },
     [selectedOutput, playNote],
   );
 
   const sendNoteOff = useCallback(
     (pitch: number) => {
-      if (selectedOutput == "local") {
-        stopNote(pitch);
-      } else {
-        midiManager.send(0x80, pitch, 0);
-      }
+      if (selectedOutput === "local") stopNote(pitch);
+      else midiManager.send(0x80, pitch, 0);
     },
-    [selectedOutput, playNote],
+    [selectedOutput, stopNote],
   );
 
   const sendController = useCallback(
     (controllerNumber: number, value: number) => {
-      if (selectedOutput === "local") {
-        handleCC(controllerNumber, value);
-      } else {
-        midiManager.send(0xb0, controllerNumber, value);
-      }
+      if (selectedOutput === "local") handleCC(controllerNumber, value);
+      else midiManager.send(0xb0, controllerNumber, value);
     },
-    [selectedOutput],
+    [selectedOutput, handleCC],
   );
 
   useEffect(() => {
-    if (selectedOutput !== "local") {
-      stopAllNotes(); // Case we changed a new port, end all existing notes in SoundFont
-    }
+    if (selectedOutput !== "local") stopAllNotes();
   }, [selectedOutput, stopAllNotes]);
 
-  // Each noteOn, noteOff triggers MIDI playback & TranscriptionEngine processing
+  // Entry point for Instananeous PM2S
   const noteOn = useCallback(
     (inputPitch: number, velocity: number = 100) => {
-      const now = performance.now();
-      const event = {
+      sendNoteOn(inputPitch, velocity); // First route the MIDI event to synthesizer
+      if (!isRecordingRef.current) return;
+
+      const event: RawMidiEvent = {
         pitch: inputPitch,
         velocity: velocity,
-        timestamp: now,
+        timestamp: performance.now(),
         type: "on",
       };
 
-      // 1. Audio/MIDI feedback must be priority #1
-      sendNoteOn(inputPitch, velocity);
-
-      // 2. Then, track beat probability
-      const [beatProb, downbeatProb] = trackBeatProb(event);
-
-      // Metronome click
-      if (
-        playBeat &&
-        (beatProb > BEAT_THRES || downbeatProb > DOWNBEAT_THRES)
-      ) {
-        clickBeat(downbeatProb > DOWNBEAT_THRES);
-      }
-      setCurrBeatProb(beatProb);
-      setCurrDownbeatProb(downbeatProb);
-
-      // 3. Finally, defer transcription logic so it doesn't block the next MIDI event
-      setTimeout(() => {
-        drawMidiToScore(event);
-      }, 0);
+      // Pass the hint down to the manager
+      manager.current?.sendMidi(event, downbeatHintRef.current); // Then pass the event to TranscriptionEngine
+      if (downbeatHintRef.current) downbeatHintRef.current = false;
     },
-    [sendNoteOn, drawMidiToScore, playBeat],
+    [sendNoteOn],
   );
 
   const noteOff = useCallback(
     (inputPitch: number) => {
-      // console.debug("Calling noteOff", inputPitch);
-      const now = performance.now();
       sendNoteOff(inputPitch);
-      setTimeout(() => {
-        drawMidiToScore({
-          pitch: inputPitch,
-          velocity: 0,
-          timestamp: now,
-          type: "off",
-        });
-      }, 0);
-    },
-    [sendNoteOff, drawMidiToScore],
-  );
-  const controllerChange = useCallback(
-    (controllerNumber: number, value: number) => {
-      const now = performance.now();
-      sendController(controllerNumber, value);
+      if (!isRecordingRef.current) return;
 
-      drawMidiToScore({
-        controller: controllerNumber,
-        value,
-        timestamp: now,
-        type: "cc",
+      manager.current?.sendMidi({
+        pitch: inputPitch,
+        velocity: 0,
+        timestamp: performance.now(),
+        type: "off",
       });
     },
-    [sendController, drawMidiToScore],
+    [sendNoteOff],
+  );
+
+  const controllerChange = useCallback(
+    (controllerNumber: number, value: number) => {
+      sendController(controllerNumber, value);
+      if (value >= 64) hintDownbeat();
+    },
+    [sendController, hintDownbeat],
   );
 
   const noteOnRef = useRef(noteOn);
   const noteOffRef = useRef(noteOff);
   const controllerRef = useRef(controllerChange);
+
   useEffect(() => {
     noteOnRef.current = noteOn;
     noteOffRef.current = noteOff;
@@ -283,21 +278,31 @@ const App: React.FC = () => {
   }, [noteOn, noteOff, controllerChange]);
 
   const handleInputSourceChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const id = e.target.value;
-    setSelectedInput(id);
-    midiManager.setInput(id);
+    setSelectedInput(e.target.value);
+    midiManager.setInput(e.target.value);
   };
 
   const handleOutputDestChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const id = e.target.value;
-    setSelectedOutput(id);
-    midiManager.setOutput(id);
+    setSelectedOutput(e.target.value);
+    midiManager.setOutput(e.target.value);
   };
 
-  // Auxiliary functions
+  const handleToggleModel = (index: number) => {
+    const targetModel = modelStatus[index];
+    if (targetModel.name !== "OfflineMBT") return;
+    const newStatus = !targetModel.enabled;
+
+    setModelStatus((prev) =>
+      prev.map((m, i) => (i === index ? { ...m, enabled: newStatus } : m)),
+    );
+    manager.current?.setOfflineStatus(newStatus);
+  };
+
   const clearScore = () => {
-    engineRef.current.reset();
-    setXml(convertScoreToMusicXML(engineRef.current.getScoreState()));
+    manager.current?.reset();
+    setXml(convertScoreToMusicXML(emptyMeasure));
+    setCurrBeatProb(0);
+    setCurrDownbeatProb(0);
   };
 
   const exportXml = () => {
@@ -331,10 +336,10 @@ const App: React.FC = () => {
           </div>
           <div>
             <h1 className="text-lg font-black tracking-tight text-slate-900 leading-none">
-              MusicQuill
+              Music Quill
             </h1>
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-              Real-time Transcription Engine
+              Instantaneous PM2S Transcription Engine
             </span>
           </div>
         </div>
@@ -411,6 +416,7 @@ const App: React.FC = () => {
                   onChange={handleOutputDestChange}
                   className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-indigo-500 outline-none transition-all"
                 >
+                  <option value="none">None</option>
                   <option value="local">Local Grand Piano</option>
                   {midiOutputs.map((output) => (
                     <option key={output.id} value={output.id}>
@@ -421,6 +427,14 @@ const App: React.FC = () => {
               </div>
             </div>
           </section>
+
+          <EngineStatus
+            models={modelStatus}
+            beatProb={currBeatProb}
+            downbeatProb={currDownbeatProb}
+            isRecording={isRecording}
+            onToggleModel={handleToggleModel}
+          />
 
           <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200">
             <div className="flex items-center gap-2 mb-4">
@@ -445,12 +459,12 @@ const App: React.FC = () => {
                 {playBeat ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 {playBeat ? "Mute Beat" : "Play Beat"}
               </button>
-              <button
+              {/* <button
                 onClick={debugBeat}
                 className="w-full py-2.5 px-4 bg-slate-50 hover:bg-slate-100 text-slate-600 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-slate-100 transition-colors"
               >
                 Debug beat volume
-              </button>
+              </button> */}
               <button
                 onClick={exportXml}
                 className="w-full py-2.5 px-4 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold flex items-center justify-center gap-2 border border-indigo-100 transition-colors"
@@ -460,13 +474,6 @@ const App: React.FC = () => {
               </button>
             </div>
           </section>
-
-          <EngineStatus
-            models={modelStatus}
-            beatProb={currBeatProb}
-            downbeatProb={currDownbeatProb}
-            isRecording={isRecording}
-          />
         </aside>
 
         {/* Score Display Area */}

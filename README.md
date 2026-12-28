@@ -2,7 +2,7 @@
 
 - `npm install`
 - `npm run dev`
-- demo will be avaliable at http://localhost:3231/MusicQuill/
+- demo will be avaliable at http://localhost:3231/MusicQuillWeb/
 
 Optionally:
 

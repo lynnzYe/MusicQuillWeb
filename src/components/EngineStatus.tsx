@@ -8,6 +8,7 @@ interface EngineStatusProps {
   beatProb: number;
   downbeatProb: number;
   isRecording: boolean;
+  onToggleModel?: (index: number) => void; // Added this callback
 }
 
 const EngineStatus: React.FC<EngineStatusProps> = ({
@@ -15,6 +16,7 @@ const EngineStatus: React.FC<EngineStatusProps> = ({
   beatProb,
   downbeatProb,
   isRecording,
+  onToggleModel,
 }) => {
   return (
     <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 flex flex-col gap-6">
@@ -23,21 +25,62 @@ const EngineStatus: React.FC<EngineStatusProps> = ({
           Inference Status
         </h3>
         <div className="space-y-2">
-          {models.map((m, i) => (
-            <div
-              key={i}
-              className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0"
-            >
-              <span className="text-[11px] font-medium text-slate-600">
-                {m.name}
+          {models.length === 0 ? (
+            // This shows while loadAll() is still fetching/initializing the dictionary
+            <div className="flex items-center gap-2 py-2 opacity-50">
+              <Loader2 size={12} className="animate-spin text-slate-400" />
+              <span className="text-[11px] italic text-slate-500">
+                Discovering inference engines...
               </span>
-              {m.passedTest === true ? (
-                <CheckCircle2 size={12} className="text-emerald-500" />
-              ) : (
-                <AlertCircle size={12} className="text-rose-500" />
-              )}
             </div>
-          ))}
+          ) : models.map((m, i) => {
+  const isToggleable = m.name === "OfflineMBT";
+  const canInteract = m.passedTest && isToggleable;
+
+  return (
+    <div
+      key={i}
+      className="flex items-center justify-between py-2 border-b border-slate-50 last:border-0"
+    >
+      {/* Left Side: Status + Name */}
+      <div className="flex items-center gap-3">
+        <div className="w-4 flex justify-center">
+          {m.passedTest ? (
+            <CheckCircle2 size={12} className="text-emerald-500" />
+          ) : (
+            <Loader2 size={12} className="text-amber-500 animate-spin" />
+          )}
+        </div>
+        <span
+          className={`text-[11px] font-medium transition-colors ${
+            m.enabled ? "text-slate-800" : "text-slate-400"
+          }`}
+        >
+          {m.name}
+        </span>
+      </div>
+
+      {/* Right Side: Toggle Button */}
+      <button
+        onClick={() => (canInteract ? onToggleModel?.(i) : null)}
+        // Disable if test failed OR if it's not the OfflineMBT model
+        disabled={!canInteract}
+        className={`
+          relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-all duration-200 focus:outline-none
+          ${!canInteract ? "opacity-20 cursor-not-allowed grayscale" : "opacity-100 cursor-pointer"}
+          ${m.enabled ? "bg-emerald-500" : "bg-slate-200"}
+        `}
+      >
+        <span
+          className={`
+            inline-block h-2.5 w-2.5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out
+            ${m.enabled ? "translate-x-3.5" : "translate-x-1"}
+          `}
+        />
+      </button>
+    </div>
+  );
+})}
         </div>
       </div>
 
